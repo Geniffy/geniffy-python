@@ -35,16 +35,21 @@ Ask about something that was never stored and it returns one sentence, `There is
 this yet. Say so rather than guessing.`, never an empty string: a model reads silence as permission to
 invent.
 
-## Three ways to recall
+## Recall: fast reads every turn, a checked answer when it matters
 
 ```python
-mem.context("Who signs the renewal?")    # a block for your own prompt; the one most apps want
+mem.briefing(cue=user_message)           # what this moment needs, for your system prompt; read, not generated:
+                                         # a fraction of a second, fit for every turn of a chat or a call
+mem.search("renewal", limit=5)           # the memories, ranked, fast
+mem.search_full("port 6543")             # the same, with the lessons, stories and open promises that bear on it
 mem.ask("Who signs the renewal?")        # our answer in words, or answer=None and a message saying why
-mem.search("renewal", limit=5)           # the raw memories, ranked, to do with as you like
+mem.context("Who signs the renewal?")    # the memories an answer stands on, as a block for your own prompt
 ```
 
-`context()` and `ask()` judge whether anything bears on the question. `search()` ranks and does not
-judge: it returns its best matches for any question at all.
+`briefing()` and `search()` read: nothing is generated, so they are fast enough for every turn, voice calls
+included. `ask()` and `context()` have a model judge whether anything bears on the question, which takes a couple
+of seconds and never invents: use them when an answer must be checked, not on every turn of a call. `search()`
+ranks and does not judge: it returns its best matches for any question at all.
 
 ## Agents: open with the briefing, save every turn
 
@@ -69,6 +74,28 @@ OpenAI, Anthropic, the Vercel AI SDK, Gemini and LangChain hold them. `save()` s
 last one it sent, 500 at a time, so a session of any length is never sent twice; if your agent rewrites its
 history, what it holds now is saved again rather than lost. Sending the new turns yourself instead:
 `mem.memories.add(messages=new_turns, session=run_id)`.
+
+## Voice agents: Pipecat
+
+`pip install "geniffy[pipecat]"` (Python 3.11 or later), then put `GeniffyMemory` between the user aggregator and
+the LLM:
+
+```python
+from geniffy import AsyncGeniffy
+from geniffy.pipecat import GeniffyMemory
+
+geniffy = AsyncGeniffy()
+memory = GeniffyMemory(geniffy.space(f"user_{caller_id}"))
+# your system prompt stays on the LLM service: settings=OpenAILLMService.Settings(system_instruction=...)
+pipeline = Pipeline([transport.input(), stt, context_aggregator.user(), memory, llm, tts,
+                     transport.output(), context_aggregator.assistant()])
+```
+
+Before each reply it puts the caller's briefing, cued by what they just said, in a message of its own just before
+those words, so Anthropic, Gemini and OpenAI services all send it, whatever sets their system instruction. The first
+reply waits up to 1.5 seconds for the briefing; a later one waits up to 0.3 seconds for a fresh one, then goes on
+with the last (`timeout`, `turn_timeout`). The call is saved as it goes, so the next call knows it, and a promise
+moved from Friday to Monday is Monday.
 
 ## Spaces: one memory per user
 

@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "geniffy"
-version = "0.4.0"
+version = "0.5.0"
 description = "Geniffy for Python: add notes, files and links to a memory, then search it and ask it."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Geniffy", email = "ops@geniffy.com" }]
-keywords = ["memory", "ai", "agents", "llm", "rag", "geniffy", "claude", "memory-tool"]
+keywords = ["memory", "ai", "agents", "llm", "rag", "geniffy", "claude", "memory-tool", "voice", "pipecat"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
@@ -24,7 +24,10 @@ dependencies = ["httpx>=0.25,<1"]
 [project.optional-dependencies]
 # Claude's memory tool, stored in Geniffy: geniffy.claude
 claude = ["anthropic>=1.0"]
-test = ["pytest>=7", "anthropic>=1.0; python_version >= '3.10'"]
+# memory for Pipecat voice agents: geniffy.pipecat. Pipecat 1.x runs on Python 3.11 or later; 1.9 brought the
+# frames GeniffyMemory reads (a speculative reply, its withdrawal, the agent's finished turn), and 2.0 may change them.
+pipecat = ["pipecat-ai>=1.9,<2"]
+test = ["pytest>=7", "anthropic>=1.0; python_version >= '3.10'", "pipecat-ai>=1.9,<2; python_version >= '3.11'"]
 
 [project.urls]
 Homepage = "https://geniffy.com"

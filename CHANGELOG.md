@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.5.0
+
+- `search_full(q)`: search, with the lessons (rules and how-tos), episodes (what happened) and open promises that
+  bear on the query beside the memories, matched by meaning and by the words themselves, so "port 6543" finds the
+  how-to that holds it. `search()` is unchanged. On `AsyncGeniffy` too. Needs the API of October 2026.
+- `geniffy.pipecat.GeniffyMemory` (`pip install "geniffy[pipecat]"`, Python 3.11 or later and Pipecat 1.9 or
+  later): memory for Pipecat voice agents. Before each reply the caller's briefing, cued by what they just said,
+  goes in a message of its own just before those words, so Anthropic, Gemini and OpenAI services all send it,
+  whatever sets their system instruction; no other message is touched. The first reply waits up to 1.5 seconds for
+  the briefing, and a later one up to 0.3 seconds for a fresh one before it goes on with the last. The call is
+  saved as it goes, into one conversation.
+- Each lesson and promise from `lessons()`, `intentions()`, `briefing_full()` and `search_full()` names the sources
+  it was learned from last, five at most and the oldest of them first, and `sources_total` says how many in all. In
+  `usage()`, `plan` may also be `"startup"` or `"scale"`, a company's plan. Needs the API of October 2026.
+- Each promise also says when it was due before a later conversation moved it (`moved_from`, oldest first). Needs
+  the API of October 2026.
+- `export()` also holds the stories, lessons and promises, each with every source, and where things stand
+  (`episodes`, `lessons`, `intentions` and `now`). Needs the API of October 2026.
+- `session(id).save()` no longer loses turns when a message repeats the last one it sent: an agent that says
+  "Okay." again had the turns before it skipped.
+- A `GENIFFY_BASE_URL` or `base_url` of spaces only counts as not set, as an empty one always has, and one with
+  spaces around it is trimmed.
+- The HTTP client the SDK makes for itself keeps an idle connection for a minute instead of 5 seconds, so an app
+  that calls on every turn of a chat or a call reuses it rather than connecting again.
+
 ## 0.4.0
 
 - Briefings. `briefing(project=, cue=)` is what a session opens with, written out for your prompt: where the

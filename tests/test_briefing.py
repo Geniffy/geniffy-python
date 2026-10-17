@@ -84,6 +84,74 @@ def test_the_async_client_has_briefings_too():
     assert seen[4][2] == {"status": "done", "limit": "50"}
 
 
+def test_a_lesson_and_a_promise_name_the_sources_they_came_from_last_and_how_many():
+    """A rule learned again in hundreds of saved sessions would name hundreds of sources: the API names the five it
+    was learned from last, the oldest of them first, and says how many there are in all."""
+    sources = [{"id": str(i).zfill(32), "kind": "note", "title": f"Session {i}"} for i in range(6, 11)]
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        if r.url.path == "/v1/lessons":
+            return httpx.Response(200, json={"lessons": [{"id": 3, "statement": "Never commit without asking",
+                                                          "sources": sources, "sources_total": 10}]})
+        return httpx.Response(200, json={"intentions": [{"id": 7, "what": "Send the report", "status": "open",
+                                                         "sources": sources, "sources_total": 10}]})
+    g = Geniffy(api_key=KEY, http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    lesson, promise = g.lessons()[0], g.intentions()[0]
+    assert lesson["sources_total"] == promise["sources_total"] == 10
+    assert [s["title"] for s in lesson["sources"]] == ["Session 6", "Session 7", "Session 8", "Session 9", "Session 10"]
+    assert promise["sources"] == lesson["sources"]
+
+    async def go():
+        a = AsyncGeniffy(api_key=KEY, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        return (await a.lessons())[0], (await a.intentions())[0]
+    assert asyncio.run(go()) == (lesson, promise)
+
+
+def test_a_moved_promise_says_when_it_was_due_before():
+    """A promise a later conversation moved ("on Friday", then "on Monday") still says when it was due before."""
+    moved_from = [{"at": "2026-10-16", "when": "on Friday"}]
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"intentions": [{"id": 7, "what": "Send the report", "status": "open",
+                                                         "at": "2026-10-19", "when": "on Monday",
+                                                         "moved_from": moved_from}]})
+    promise = Geniffy(api_key=KEY, http_client=httpx.Client(transport=httpx.MockTransport(handler))).intentions()[0]
+    assert promise["when"] == "on Monday" and promise["moved_from"] == moved_from
+
+    async def go():
+        a = AsyncGeniffy(api_key=KEY, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        return (await a.intentions())[0]
+    assert asyncio.run(go()) == promise
+
+
+def test_a_users_copy_holds_the_stories_lessons_and_promises_with_every_source_and_where_things_stand():
+    """A user's own copy holds what the memory read as well as what it was given: every story, lesson and promise,
+    each with every source it names rather than the five a lesson or promise names elsewhere, and where things
+    stand."""
+    sources = [{"id": str(i).zfill(32), "kind": "note", "title": f"Session {i}"} for i in range(1, 8)]
+    copy = {"exported_at": "2026-10-17T00:00:00+00:00", "stored_in": "x", "memories": [], "sources": [], "files": [],
+            "episodes": [dict(EPISODE, status="open")],
+            "lessons": [{"id": 3, "statement": "Test refunds before release", "strength": 7, "sources": sources,
+                         "sources_total": 7, "status": "merged"}],
+            "intentions": [{"id": 7, "what": "Send the report", "status": "done", "sources": sources,
+                            "sources_total": 7, "moved_from": [{"at": "2026-10-16", "when": "on Friday"}]}],
+            "now": [STATE]}
+    seen = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        seen.append((r.method, r.url.path, r.headers.get("x-geniffy-space")))
+        return httpx.Response(200, json=copy)
+    g = Geniffy(api_key=KEY, http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    out = g.space("customer_1042").export()
+    assert out == copy and seen == [("GET", "/v1/export", "customer_1042")]
+    assert len(out["lessons"][0]["sources"]) == len(out["intentions"][0]["sources"]) == 7
+
+    async def go():
+        a = AsyncGeniffy(api_key=KEY, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        return await a.space("customer_1042").export()
+    assert asyncio.run(go()) == copy and seen[-1] == ("GET", "/v1/export", "customer_1042")
+
+
 def test_a_whole_session_goes_in_as_the_framework_holds_it():
     seen = []
 

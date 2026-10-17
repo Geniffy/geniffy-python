@@ -109,6 +109,47 @@ def test_the_async_session_does_the_same():
     assert all(b["session"] == "run-9" for b in sent)
 
 
+def okay(words):
+    return [{"role": "user", "content": words}, {"role": "assistant", "content": "Okay."}]
+
+
+def test_a_message_said_again_is_not_taken_for_the_one_sent_last():
+    """A voice agent says "Okay." again and again: a later one is new, and so is the turn before it. Until 0.5.0 the
+    later one was taken for the one sent last, and the turn before it was never sent."""
+    sent = []
+    run = make(recorder(sent)).session("call-1")
+    history = okay("Can you move my payment?")
+    run.save(history)
+    history += okay("To Monday.")
+    run.save(history)
+    assert [b["messages"] for _, _, b in sent] == [okay("Can you move my payment?"), okay("To Monday.")]
+    assert run.save(history) is None
+    same = [{"role": "assistant", "content": "Okay."}] * 3
+    run = make(recorder(sent)).session("call-2")
+    run.save(same)
+    run.save(same + [{"role": "assistant", "content": "Okay."}])
+    assert [len(b["messages"]) for _, _, b in sent[2:]] == [3, 1]
+
+
+def test_the_async_session_keeps_a_message_said_again_too():
+    sent = []
+
+    def handler(r):
+        sent.append(json.loads(r.content))
+        return httpx.Response(201, json={"source": SOURCE})
+
+    async def go():
+        a = AsyncGeniffy(api_key=KEY, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        run = a.session("call-3")
+        history = [m for i in range(300) for m in okay(f"Line {i}")]   # 600 messages: two calls
+        await run.save(history)
+        history += okay("Line 300")
+        await run.save(history)
+    asyncio.run(go())
+    assert [len(b["messages"]) for b in sent] == [500, 100, 2]
+    assert sent[-1]["messages"] == okay("Line 300")
+
+
 # ── usage ────────────────────────────────────────────────────────────────────────────────────────────────
 MONTH = {"plan": "pro", "trial": False, "period_start": "2026-10-07T00:00:00+00:00",
          "period_end": "2026-11-07T00:00:00+00:00", "learned_tokens": 600_000, "included_tokens": 2_000_000,

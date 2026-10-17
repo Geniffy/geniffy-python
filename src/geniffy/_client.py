@@ -29,9 +29,16 @@ from ._errors import APIConnectionError, GeniffyError, NotFoundError, from_respo
 from ._types import (Answer, File, FileInfo, FilePage, Key, Kind, Memory, MemoryDetail, MemoryPage, Source,
                      SourcePage)
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 DEFAULT_BASE_URL = "https://api.geniffy.com"
+# Each region's address, by name. An account's memory is stored in the region it was made in, and its key works only
+# there, so a client calls that region; "in" is the default.
+REGIONS = {"in": DEFAULT_BASE_URL, "eu": "https://eu.api.geniffy.com"}
 _RETRY_STATUS = {408, 429, 500, 502, 503, 504}
+# An idle connection is kept for a minute, not httpx's 5 seconds: an app that calls on every turn of a chat or a voice
+# call (a briefing, then a save) reuses it instead of paying DNS, TCP and TLS again each turn. Geniffy's API holds an
+# idle connection open for minutes, so a kept one is still open when it is used.
+_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=60.0)
 FileInput = Union[str, "os.PathLike[str]", bytes, IO[bytes]]
 # A source's labels: your own name/value pairs. A filter by them: every name must match, and a list of values is
 # any one of them ({"channel": ["email", "chat"]}).
@@ -43,12 +50,12 @@ _INTEGRATION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0
 
 
 def _settings(api_key: Optional[str], base_url: Optional[str],
-              integration: Optional[str] = None) -> Tuple[str, str, Dict[str, str]]:
+              integration: Optional[str] = None, region: Optional[str] = None) -> Tuple[str, str, Dict[str, str]]:
     key = (api_key or os.environ.get("GENIFFY_API_KEY") or "").strip()
     if not key:
         raise GeniffyError("No API key. Pass api_key=... or set GENIFFY_API_KEY. "
                            "Make one in the Geniffy app under Connect, API keys.")
-    url = (base_url or os.environ.get("GENIFFY_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+    url = _base_url(base_url, region)
     agent = f"geniffy-python/{__version__}"
     if integration:
         if not _INTEGRATION.match(integration):
@@ -56,6 +63,41 @@ def _settings(api_key: Optional[str], base_url: Optional[str],
         agent = f"{agent} {integration}"          # the Requests page shows which integration made each call
     headers = {"Authorization": f"Bearer {key}", "User-Agent": agent, "Accept": "application/json"}
     return key, url, headers
+
+
+def _setting(given: Optional[str], name: str, variable: str) -> Tuple[str, str]:
+    """An argument, else its environment variable, and which of the two it came from. A blank one counts as not set:
+    docker compose passes a variable the host never set as "", which means the default, not a region or an address
+    named ""."""
+    own = (given or "").strip()
+    return (own, name) if own else ((os.environ.get(variable) or "").strip(), variable)
+
+
+def _base_url(base_url: Optional[str], region: Optional[str]) -> str:
+    """Where calls go: base_url, else GENIFFY_BASE_URL, else the region's address (region, else GENIFFY_REGION, else
+    "in"). A region is checked wherever it is named, a base URL or not. A base URL that is another region's address
+    is refused rather than called: a GENIFFY_BASE_URL left over in an environment would otherwise send one region's
+    data to the other, under a key that works only in its own. Any other address (a local server, a test double)
+    wins as before."""
+    named, said = _setting(region, "region", "GENIFFY_REGION")
+    where = named.lower()
+    if where and where not in REGIONS:
+        raise ValueError(f"{said} is one of: {', '.join(REGIONS)} (the region your account was made in).")
+    url, given = _setting(base_url, "base_url", "GENIFFY_BASE_URL")
+    if not url:
+        return REGIONS[where or "in"]
+    url = url.rstrip("/")
+    other = next((name for name, address in REGIONS.items() if address == url.lower()), None)
+    if where and other and other != where:
+        raise ValueError(f"{said} is {where!r}, but {given} is the address of region {other!r} ({url}). Keep one of "
+                         "the two: the region your account was made in.")
+    return url
+
+
+def _search_full(out: Dict[str, Any]) -> Dict[str, Any]:
+    return {"memories": [Memory.from_json(m) for m in out.get("memories") or []],
+            "lessons": list(out.get("lessons") or []), "episodes": list(out.get("episodes") or []),
+            "intentions": list(out.get("intentions") or [])}
 
 
 def _space_name(space: Any, what: str = "space()") -> str:
@@ -247,10 +289,11 @@ class Geniffy:
 
     def __init__(self, api_key: Optional[str] = None, *, base_url: Optional[str] = None, timeout: float = 60.0,
                  max_retries: int = 2, http_client: Optional[httpx.Client] = None,
-                 space: Union[str, int, None] = None, integration: Optional[str] = None):
-        _, url, headers = _settings(api_key, base_url, integration)
+                 space: Union[str, int, None] = None, integration: Optional[str] = None,
+                 region: Optional[str] = None):
+        _, url, headers = _settings(api_key, base_url, integration, region)
         self.max_retries = max(0, int(max_retries))
-        self._http = http_client or httpx.Client(timeout=timeout)
+        self._http = http_client or httpx.Client(timeout=timeout, limits=_LIMITS)
         self.space_id = "" if space is None else _space_name(space, "space=")
         # One header carries the space, so every call a bound client makes is scoped without a
         # single method taking it, and a space can never be lost by forgetting an argument.
@@ -258,6 +301,7 @@ class Geniffy:
             headers = {**headers, "X-Geniffy-Space": self.space_id}
         self._url, self._headers = url, headers
         self._api_key, self._base_url, self._timeout, self._integration = api_key, base_url, timeout, integration
+        self._region = region
         self.memories = Memories(self)
         self.sources = Sources(self)
         self.files = Files(self)
@@ -271,7 +315,7 @@ class Geniffy:
         blank one (or None) is refused rather than read as your own memory."""
         return Geniffy(self._api_key, base_url=self._base_url, timeout=self._timeout,
                        max_retries=self.max_retries, http_client=self._http, space=_space_name(space),
-                       integration=self._integration)
+                       integration=self._integration, region=self._region)
 
     def _request(self, method: str, path: str, **kw: Any) -> Dict[str, Any]:
         for attempt in range(self.max_retries + 1):
@@ -303,6 +347,15 @@ class Geniffy:
         carrying them: every name must match, and a list of values is any one of them."""
         out = self._request("POST", "/v1/search", json=_search_body(q, limit, kind, labels))
         return [Memory.from_json(m) for m in out.get("memories") or []]
+
+    def search_full(self, q: str, *, limit: int = 10, kind: Optional[Kind] = None,
+                    labels: Optional[LabelFilter] = None) -> Dict[str, Any]:
+        """The same search, with everything else the memory learned that bears on q: the memories (as Memory),
+        then the lessons (rules and how-tos), episodes (what happened) and intentions (open promises) that match
+        it, by meaning and by the words themselves, each naming its source. With labels, or a kind other than
+        all, only memories come back."""
+        out = self._request("POST", "/v1/search", json=_search_body(q, limit, kind, labels))
+        return _search_full(out)
 
     def context(self, question: str, *, limit: int = 12, kind: Optional[Kind] = None,
                 with_sources: bool = True, labels: Optional[LabelFilter] = None) -> str:
@@ -365,12 +418,15 @@ User: {question}"
         return list(self._request("GET", "/v1/episodes", params=_project_params(project, limit=limit)).get("episodes") or [])
 
     def lessons(self, project: Optional[str] = None, *, limit: int = 50) -> List[Dict[str, Any]]:
-        """Rules, how-tos and lessons, strongest first, each with when it applies and why."""
+        """Rules, how-tos and lessons, strongest first, each with when it applies and why. Each names the sources it
+        was learned from last, five at most and the oldest of them first, and sources_total says how many in all."""
         return list(self._request("GET", "/v1/lessons", params=_project_params(project, limit=limit)).get("lessons") or [])
 
     def intentions(self, *, status: str = "open", limit: int = 50) -> List[Dict[str, Any]]:
         """Promises and plans, yours and those made to you, with their triggers: open (the default), done or
-        dropped."""
+        dropped. Each names the sources it came from last, five at most and the oldest of them first, and
+        sources_total says how many in all; moved_from says when it was due before a later conversation moved it,
+        oldest first."""
         return list(self._request("GET", "/v1/intentions", params={"status": status, "limit": limit}).get("intentions") or [])
 
     def set_intention(self, intention_id: int, status: str = "done") -> Dict[str, Any]:
@@ -384,8 +440,10 @@ User: {question}"
 
     def export(self) -> Dict[str, Any]:
         """Everything held, as the user's own copy: every memory, current or not, with its status and the
-        sentence it came from, every source, and every file by its path ("files"; files.get(path) reads each
-        one's text). On client.space(id), for a user who asks what you hold."""
+        sentence it came from, every source, every file by its path ("files"; files.get(path) reads each one's
+        text), and the stories, lessons and promises read from them ("episodes", "lessons", "intentions"), each
+        with every source it names, and where things stand ("now"). On client.space(id), for a user who asks what
+        you hold."""
         return self._request("GET", "/v1/export")
 
     def me(self) -> Dict[str, Any]:
@@ -393,13 +451,13 @@ User: {question}"
         return self._request("GET", "/v1/me")
 
     def usage(self) -> Dict[str, Any]:
-        """This month's use, for the whole account, against the plan (free, pro or max): learned_tokens (tokens
-        learned from everything saved, your app's users included), included_tokens (what the plan learns in a
-        month), waiting_tokens (saved and searchable, waiting to be learned next month), answers and
-        included_answers, extra_on, extra_cap_usd and extra_used_usd (extra learning: $15 per million tokens and
-        $15 per 1,000 answers past the plan, up to the cap), trial (on the 14 days of Pro), state (ok, near, over,
-        extra or paused) and period_end (when it resets). Saving, briefings and search are free and never
-        counted."""
+        """This month's use, for the whole account, against the plan (free, pro or max; startup or scale, a company's
+        plan): learned_tokens (tokens learned from everything saved, your app's users included), included_tokens
+        (what the plan learns in a month), waiting_tokens (saved and searchable, waiting to be learned next month),
+        answers and included_answers, extra_on, extra_cap_usd and extra_used_usd (extra learning: $15 per million
+        tokens and $15 per 1,000 answers past the plan, up to the cap), trial (on the 14 days of Pro), state (ok,
+        near, over, extra or paused) and period_end (when it resets). Saving, briefings and search are free and
+        never counted."""
         return self._request("GET", "/v1/usage")
 
     def session(self, session_id: str, *, title: Optional[str] = None, labels: Optional[Labels] = None) -> "Session":
@@ -743,15 +801,17 @@ class AsyncGeniffy:
 
     def __init__(self, api_key: Optional[str] = None, *, base_url: Optional[str] = None, timeout: float = 60.0,
                  max_retries: int = 2, http_client: Optional[httpx.AsyncClient] = None,
-                 space: Union[str, int, None] = None, integration: Optional[str] = None):
-        _, url, headers = _settings(api_key, base_url, integration)
+                 space: Union[str, int, None] = None, integration: Optional[str] = None,
+                 region: Optional[str] = None):
+        _, url, headers = _settings(api_key, base_url, integration, region)
         self.max_retries = max(0, int(max_retries))
-        self._http = http_client or httpx.AsyncClient(timeout=timeout)
+        self._http = http_client or httpx.AsyncClient(timeout=timeout, limits=_LIMITS)
         self.space_id = "" if space is None else _space_name(space, "space=")
         if self.space_id:
             headers = {**headers, "X-Geniffy-Space": self.space_id}
         self._url, self._headers = url, headers
         self._api_key, self._base_url, self._timeout, self._integration = api_key, base_url, timeout, integration
+        self._region = region
         self.memories = AsyncMemories(self)
         self.sources = AsyncSources(self)
         self.files = AsyncFiles(self)
@@ -763,7 +823,7 @@ class AsyncGeniffy:
         space (or None) is refused rather than read as your own memory."""
         return AsyncGeniffy(self._api_key, base_url=self._base_url, timeout=self._timeout,
                             max_retries=self.max_retries, http_client=self._http, space=_space_name(space),
-                            integration=self._integration)
+                            integration=self._integration, region=self._region)
 
     async def _request(self, method: str, path: str, **kw: Any) -> Dict[str, Any]:
         for attempt in range(self.max_retries + 1):
@@ -799,6 +859,12 @@ class AsyncGeniffy:
         """The memories that bear on a question, written out for your prompt; never empty."""
         out = await self.context_full(question, limit=limit, kind=kind, with_sources=with_sources, labels=labels)
         return str(out["context"])
+
+    async def search_full(self, q: str, *, limit: int = 10, kind: Optional[Kind] = None,
+                          labels: Optional[LabelFilter] = None) -> Dict[str, Any]:
+        """The same search, with the lessons, episodes and open promises that bear on q (see Geniffy.search_full)."""
+        out = await self._request("POST", "/v1/search", json=_search_body(q, limit, kind, labels))
+        return _search_full(out)
 
     async def context_full(self, question: str, *, limit: int = 12, kind: Optional[Kind] = None,
                            with_sources: bool = True, labels: Optional[LabelFilter] = None) -> Dict[str, Any]:
@@ -851,7 +917,8 @@ class AsyncGeniffy:
         return await self._request("GET", "/v1/graph")
 
     async def export(self) -> Dict[str, Any]:
-        """Everything held, as the user's own copy."""
+        """Everything held, as the user's own copy: the memories, sources and files, and the stories, lessons and
+        promises read from them, each with every source it names, and where things stand (see Geniffy.export)."""
         return await self._request("GET", "/v1/export")
 
     async def me(self) -> Dict[str, Any]:
@@ -1028,10 +1095,14 @@ def _message_key(message: Dict[str, Any]) -> str:
     return hashlib.sha1(json.dumps(message, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
-def _unsent(messages: List[Dict[str, Any]], last: Optional[str]) -> List[Dict[str, Any]]:
-    """The messages after the last one already sent. When that one is no longer there (the conversation was
-    rewritten or compacted), all of them: saving a turn twice is better than losing what changed."""
+def _unsent(messages: List[Dict[str, Any]], last: Optional[str], at: int = 0) -> List[Dict[str, Any]]:
+    """The messages after the last one already sent. A conversation that only grew still has it where it was sent
+    from (at, the count of messages up to it), so a message said again later ("Okay.") is never taken for it and
+    the turns before it lost. When it has moved (the conversation was rewritten or compacted), its latest copy; when
+    it is no longer there, all of them: saving a turn twice is better than losing what changed."""
     if last is not None:
+        if 0 < at <= len(messages) and _message_key(messages[at - 1]) == last:
+            return messages[at:]
         for i in range(len(messages) - 1, -1, -1):
             if _message_key(messages[i]) == last:
                 return messages[i + 1:]
@@ -1047,14 +1118,17 @@ class Session:
                  labels: Optional[Labels] = None):
         self._c, self.id, self.title, self.labels = client, str(session_id), title, labels
         self._last: Optional[str] = None
+        self._at = 0   # where the last message sent was: how many messages, up to and including it
 
     def save(self, messages: Iterable[Dict[str, Any]]) -> Optional[Source]:
         """Sends what is new; returns the session's source, or None when nothing was new."""
-        new, src = _unsent(list(messages), self._last), None
+        whole = list(messages)
+        new, src = _unsent(whole, self._last, self._at), None
+        start = len(whole) - len(new)
         for i in range(0, len(new), _SESSION_CALL):
             part = new[i:i + _SESSION_CALL]
             src = self._c.memories.add(messages=part, session=self.id, title=self.title, labels=self.labels)
-            self._last = _message_key(part[-1])
+            self._last, self._at = _message_key(part[-1]), start + i + len(part)
         return src
 
 
@@ -1065,11 +1139,14 @@ class AsyncSession:
                  labels: Optional[Labels] = None):
         self._c, self.id, self.title, self.labels = client, str(session_id), title, labels
         self._last: Optional[str] = None
+        self._at = 0
 
     async def save(self, messages: Iterable[Dict[str, Any]]) -> Optional[Source]:
-        new, src = _unsent(list(messages), self._last), None
+        whole = list(messages)
+        new, src = _unsent(whole, self._last, self._at), None
+        start = len(whole) - len(new)
         for i in range(0, len(new), _SESSION_CALL):
             part = new[i:i + _SESSION_CALL]
             src = await self._c.memories.add(messages=part, session=self.id, title=self.title, labels=self.labels)
-            self._last = _message_key(part[-1])
+            self._last, self._at = _message_key(part[-1]), start + i + len(part)
         return src
