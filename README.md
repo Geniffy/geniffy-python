@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/Geniffy/geniffy-python/actions/workflows/ci.yml/badge.svg)](https://github.com/Geniffy/geniffy-python/actions/workflows/ci.yml) [![PyPI](https://img.shields.io/pypi/v/geniffy)](https://pypi.org/project/geniffy/) [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![Docs](https://img.shields.io/badge/docs-docs.geniffy.com-1A1814)](https://docs.geniffy.com/sdks/python)
 
-Give your app a memory. Write what each of your users tells you, and put what is known about them
-in front of your model, with where every line came from. When nothing is known, it says so instead
-of guessing.
+The official Python SDK for Geniffy, the memory infrastructure for AI applications and agents. Write
+what each of your users tells you, and put what is known about them in front of your model, with
+where every line came from. When nothing is known, it says so instead of guessing.
 
 ```bash
 pip install geniffy

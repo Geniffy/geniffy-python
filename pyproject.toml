@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "geniffy"
-version = "0.5.0"
-description = "Geniffy for Python: add notes, files and links to a memory, then search it and ask it."
+version = "0.5.1"
+description = "The official Python SDK for Geniffy, the memory infrastructure for AI applications and agents."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

@@ -29,7 +29,7 @@ from ._errors import APIConnectionError, GeniffyError, NotFoundError, from_respo
 from ._types import (Answer, File, FileInfo, FilePage, Key, Kind, Memory, MemoryDetail, MemoryPage, Source,
                      SourcePage)
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 DEFAULT_BASE_URL = "https://api.geniffy.com"
 # Each region's address, by name. An account's memory is stored in the region it was made in, and its key works only
 # there, so a client calls that region; "in" is the default.
@@ -454,8 +454,8 @@ User: {question}"
         """This month's use, for the whole account, against the plan (free, pro or max; startup or scale, a company's
         plan): learned_tokens (tokens learned from everything saved, your app's users included), included_tokens
         (what the plan learns in a month), waiting_tokens (saved and searchable, waiting to be learned next month),
-        answers and included_answers, extra_on, extra_cap_usd and extra_used_usd (extra learning: $15 per million
-        tokens and $15 per 1,000 answers past the plan, up to the cap), trial (on the 14 days of Pro), state (ok,
+        answers and included_answers, extra_on, extra_cap_usd and extra_used_usd (extra learning: past the plan, per
+        million tokens and per 1,000 answers at the rate on geniffy.com/pricing, up to the cap), trial (on the 14 days of Pro), state (ok,
         near, over, extra or paused) and period_end (when it resets). Saving, briefings and search are free and
         never counted."""
         return self._request("GET", "/v1/usage")

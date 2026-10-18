@@ -1,4 +1,4 @@
-"""Geniffy for Python: add notes, files and links to a memory, then search it and ask it.
+"""The official Python SDK for Geniffy, the memory infrastructure for AI applications and agents.
 
     from geniffy import Geniffy
 

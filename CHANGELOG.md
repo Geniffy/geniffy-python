@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- The package now describes Geniffy as the memory infrastructure for AI applications and agents.
+- `usage()` no longer quotes a price for extra learning: past a plan, it is billed at the rate on
+  geniffy.com/pricing. No code changed.
+
 ## 0.5.0
 
 - `search_full(q)`: search, with the lessons (rules and how-tos), episodes (what happened) and open promises that
