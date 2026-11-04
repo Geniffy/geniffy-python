@@ -29,7 +29,7 @@ from ._errors import APIConnectionError, GeniffyError, NotFoundError, from_respo
 from ._types import (Answer, File, FileInfo, FilePage, Key, Kind, Memory, MemoryDetail, MemoryPage, Source,
                      SourcePage)
 
-__version__ = "0.5.1"
+__version__ = "0.6.0"
 DEFAULT_BASE_URL = "https://api.geniffy.com"
 # Each region's address, by name. An account's memory is stored in the region it was made in, and its key works only
 # there, so a client calls that region; "in" is the default.
@@ -173,7 +173,8 @@ SaidAt = Union[str, datetime, date, None]
 
 def _add_body(text: Optional[str], url: Optional[str], messages: Optional[List[Dict[str, Any]]],
               title: Optional[str], said_at: SaidAt, external_id: Optional[str] = None,
-              labels: Optional[Labels] = None, session: Optional[str] = None) -> Dict[str, Any]:
+              labels: Optional[Labels] = None, session: Optional[str] = None,
+              timezone: Optional[str] = None) -> Dict[str, Any]:
     if session is not None:   # the API says the same: refused here before anything is sent
         if messages is None:
             raise ValueError("session goes with messages: the turns of the session.")
@@ -195,6 +196,8 @@ def _add_body(text: Optional[str], url: Optional[str], messages: Optional[List[D
             raise ValueError("said_at goes with a note or a conversation: a web page is read as it is today.")
         # a datetime with no time zone is read as UTC by the API
         body["said_at"] = said_at.isoformat() if isinstance(said_at, (datetime, date)) else str(said_at)
+    if timezone:
+        body["timezone"] = str(timezone)
     return body
 
 
@@ -263,6 +266,25 @@ def _briefing_body(project: Optional[str], cue: str, budget_chars: int) -> Dict[
     body: Dict[str, Any] = {"cue": cue or "", "budget_chars": int(budget_chars)}
     if project:
         body["project"] = project
+    return body
+
+
+def _graph_params(history: bool) -> Optional[Dict[str, Any]]:
+    return {"history": "true"} if history else None
+
+
+def _changes_params(since: int, limit: int) -> Dict[str, Any]:
+    return {"since": int(since), "limit": int(limit)}
+
+
+def _timezone_body(timezone: Optional[str], date_order: Optional[str]) -> Dict[str, Any]:
+    if timezone is None and date_order is None:
+        raise ValueError("Pass a timezone (an IANA zone or an offset such as +05:30), date_order, or both.")
+    body: Dict[str, Any] = {}
+    if timezone is not None:
+        body["timezone"] = str(timezone)
+    if date_order is not None:
+        body["date_order"] = str(date_order)
     return body
 
 
@@ -387,9 +409,38 @@ User: {question}"
         """What to read before dealing with someone."""
         return self._request("GET", "/v1/brief", params=_brief_params(subject, limit, labels))
 
-    def graph(self) -> Dict[str, Any]:
-        """What the memory holds and what connects to what. Every line has a memory behind it."""
-        return self._request("GET", "/v1/graph")
+    def graph(self, *, history: bool = False) -> Dict[str, Any]:
+        """Who and what the memory holds, and how they connect, as it is now: nodes (each a person, company, project,
+        place or other), edges (each with the memories behind it), possible_duplicates (two nodes, a and b by their ids,
+        to decide with resolve_duplicate) and typing (True while older memories are still being sorted). history=True adds lines that
+        ended: such an edge has current False and until, the day it ended."""
+        return self._request("GET", "/v1/graph", params=_graph_params(history))
+
+    def resolve_duplicate(self, duplicate_id: int, *, same: bool) -> Dict[str, Any]:
+        """Decide one of graph()'s possible_duplicates. same=True merges the two, keeping the fuller name and every
+        memory and line of both, and returns merge_id, which undo_merge takes. same=False keeps them apart, and the
+        pair is not suggested again."""
+        return self._request("POST", f"/v1/graph/duplicates/{int(duplicate_id)}", json={"same": bool(same)})
+
+    def undo_merge(self, merge_id: int) -> Dict[str, Any]:
+        """The two records apart again, each with its own memories and lines."""
+        return self._request("POST", f"/v1/graph/merges/{int(merge_id)}/undo")
+
+    def changes(self, *, since: int = 0, limit: int = 50) -> Dict[str, Any]:
+        """What changed after a cursor, oldest first: what ended, was replaced, was done, was moved or now clashes. For
+        an agent that holds a briefing through a long run: pass briefing_full()'s cursor, act on what comes back, then
+        pass the cursor this returns. {"changes": [...], "cursor": ..., "more": ...}; since=0 reads every change."""
+        return self._request("GET", "/v1/changes", params=_changes_params(since, limit))
+
+    def timezone(self) -> Dict[str, Any]:
+        """Where this user is, as set_timezone left it: {"timezone": ..., "date_order": ...}."""
+        return self._request("GET", "/v1/timezone")
+
+    def set_timezone(self, timezone: Optional[str] = None, *, date_order: Optional[str] = None) -> Dict[str, Any]:
+        """Set where this user is, once, so their dates read right: "tomorrow" said at 22:30 in Los Angeles is the next
+        day there, whatever the day is in UTC. timezone is an IANA zone or an offset ("Europe/Berlin", "+05:30"; "" goes
+        back to UTC). date_order is how they write a numeric date: "DMY", "MDY", or "" for their zone's way."""
+        return self._request("PUT", "/v1/timezone", json=_timezone_body(timezone, date_order))
 
     # ── what a session opens with: where things stand, what happened, what was learned and promised
     def briefing(self, *, project: Optional[str] = None, cue: str = "", budget_chars: int = 6000) -> str:
@@ -405,7 +456,9 @@ User: {question}"
         return str(self.briefing_full(project=project, cue=cue, budget_chars=budget_chars)["briefing"])
 
     def briefing_full(self, *, project: Optional[str] = None, cue: str = "", budget_chars: int = 6000) -> Dict[str, Any]:
-        """The same, with its parts: now, due, lessons, episodes and memories, each with its source."""
+        """The same, with its parts: now (each with its status, the work's state in a line), due (each with due and
+        overdue), lessons, episodes, memories, each with its source; last (the latest sitting), unread (the newest
+        turns not yet read into the rest) and cursor (what changes() takes, to hear what ends while you hold this)."""
         return self._request("POST", "/v1/briefing", json=_briefing_body(project, cue, budget_chars))
 
     def now(self, project: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -460,13 +513,36 @@ User: {question}"
         never counted."""
         return self._request("GET", "/v1/usage")
 
-    def session(self, session_id: str, *, title: Optional[str] = None, labels: Optional[Labels] = None) -> "Session":
+    def session(self, session_id: str, *, title: Optional[str] = None, labels: Optional[Labels] = None,
+                timezone: Optional[str] = None) -> "Session":
         """An agent's or a chat's session, saved as it goes into one memory: hand save() the whole conversation
         after each turn, and only the messages it has not sent yet go to Geniffy.
 
             run = mem.session("run-42", title="Refund agent")
-            run.save(messages)   # after every turn"""
-        return Session(self, session_id, title, labels)
+            run.save(messages)   # after every turn
+
+        timezone: where the person is, as on memories.add."""
+        return Session(self, session_id, title, labels, timezone)
+
+    def wrap(self, client: Any, *, session: Optional[str] = None, project: Optional[str] = None, remember: bool = True,
+             briefing: bool = True, budget_chars: int = 6000, instructions: Optional[str] = None,
+             on_error: Optional[Any] = None, own_memory: bool = False) -> Any:
+        """A model client that remembers, in one line. Hand it an Anthropic or OpenAI client and use what comes back
+        the same way:
+
+            claude = client.space(user.id).wrap(Anthropic(), session=chat.id)
+            reply = claude.messages.create(model=..., max_tokens=1024, messages=messages)
+
+        Before each reply the user's briefing goes in the system prompt, after your own. After the final answer the run
+        is saved, tool calls included, into one memory for the session. Streaming works as it did. If Geniffy can't be
+        reached the reply goes on without memory, and on_error hears about it.
+
+        session is the conversation (your chat's id): the history you send with every call is not saved again. Without
+        it, each run is a memory of its own. remember=False only reads; briefing=False only saves. A client with no
+        space is refused unless own_memory=True, since a user with no id would land in your own memory."""
+        from ._wrap import wrap
+        return wrap(self, client, session=session, project=project, remember=remember, briefing=briefing,
+                    budget_chars=budget_chars, instructions=instructions, on_error=on_error, own_memory=own_memory)
 
     def spaces(self) -> List[Dict[str, Any]]:
         """Which of your users have memory, busiest first."""
@@ -494,7 +570,7 @@ class Memories:
     def add(self, text: Optional[str] = None, *, url: Optional[str] = None,
             messages: Optional[List[Dict[str, Any]]] = None, title: Optional[str] = None,
             said_at: SaidAt = None, external_id: Optional[str] = None, labels: Optional[Labels] = None,
-            session: Optional[str] = None) -> Source:
+            session: Optional[str] = None, timezone: Optional[str] = None) -> Source:
         """Add a note (text), a web page (url=...) that Geniffy reads once, or a conversation
         (messages=[{"role": ..., "content": ...}]) as your framework already holds it: content as a
         string, or as Anthropic's blocks or OpenAI's parts, or parts as Gemini holds them. Only text is
@@ -514,8 +590,12 @@ class Memories:
 
         session: with messages, your id for an agent's or a chat's session saved as it goes. Each call adds its
         messages to one memory for the whole session, however long it gets, so send only the turns that are new
-        since the last call; client.session(id).save(messages) works that out for you."""
-        body = _add_body(text, url, messages, title, said_at, external_id, labels, session)
+        since the last call; client.session(id).save(messages) works that out for you.
+
+        timezone: where it was said, an IANA zone or an offset ("America/Los_Angeles", "+05:30"), so "tomorrow" and
+        "the end of the month" read on that person's clock. Left out: the offset said_at or the messages' times carry,
+        else the zone set_timezone gave them, else UTC."""
+        body = _add_body(text, url, messages, title, said_at, external_id, labels, session, timezone)
         return Source.from_json(self._c._request("POST", "/v1/memories", json=body)["source"])
 
     def add_many(self, items: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -726,6 +806,28 @@ class Sources:
         else:
             self._c._request("DELETE", "/v1/sources", params={"external_id": str(external_id)})
 
+    def text(self, source_id: Optional[str] = None, *, external_id: Optional[str] = None) -> str:
+        """What a source said, word for word and whole, by its id or by your own external_id: a saved prompt, rule or
+        document back as it went in, not the facts learned from it. A conversation comes turn by turn with who said
+        each. Secrets are masked and a forgotten person is redacted, as in every other read."""
+        _one_source(source_id, external_id)
+        sid = source_id if external_id is None else self.get(external_id=external_id).id
+        parts: List[str] = []
+        offset: Optional[int] = 0
+        while offset is not None:
+            out = self._c._request("GET", f"/v1/sources/{sid}/text", params={"offset": offset, "limit": _TEXT_PAGE})
+            parts.append(str(out.get("text") or ""))
+            offset = out.get("next")
+        return "".join(parts)
+
+    def learn_again(self, source_id: Optional[str] = None, *, external_id: Optional[str] = None) -> Source:
+        """Read a source again from the words it holds, for one read before the reader improved or one that failed.
+        What only it taught is taken back and it is learned anew under the same id, so wait() on it as on a new source.
+        It counts like any save. What you struck or forgot stays that way."""
+        _one_source(source_id, external_id)
+        sid = source_id if external_id is None else self.get(external_id=external_id).id
+        return Source.from_json(self._c._request("POST", f"/v1/sources/{sid}/learn")["source"])
+
     def wait(self, source_id: str, *, timeout: float = 120.0, interval: float = 2.0) -> Source:
         """Wait until Geniffy has learned from a source (or could not), then return it. Geniffy holds the
         call open until the source is done, so this returns the moment it is, usually in one call."""
@@ -739,6 +841,9 @@ class Sources:
                 return src
             if now - asked < 1.0:       # answered at once rather than held: don't spin
                 time.sleep(min(interval, deadline - now))
+
+
+_TEXT_PAGE = 100_000      # the most characters one call returns
 
 
 def _file_body(path: str, text: str, labels: Optional[Labels]) -> Dict[str, Any]:
@@ -912,9 +1017,29 @@ class AsyncGeniffy:
         """What to read before dealing with someone."""
         return await self._request("GET", "/v1/brief", params=_brief_params(subject, limit, labels))
 
-    async def graph(self) -> Dict[str, Any]:
-        """What the memory holds and what connects to what."""
-        return await self._request("GET", "/v1/graph")
+    async def graph(self, *, history: bool = False) -> Dict[str, Any]:
+        """Who and what the memory holds, and how they connect (see Geniffy.graph)."""
+        return await self._request("GET", "/v1/graph", params=_graph_params(history))
+
+    async def resolve_duplicate(self, duplicate_id: int, *, same: bool) -> Dict[str, Any]:
+        """Decide one of graph()'s possible_duplicates (see Geniffy.resolve_duplicate)."""
+        return await self._request("POST", f"/v1/graph/duplicates/{int(duplicate_id)}", json={"same": bool(same)})
+
+    async def undo_merge(self, merge_id: int) -> Dict[str, Any]:
+        """The two records apart again, each with its own memories and lines."""
+        return await self._request("POST", f"/v1/graph/merges/{int(merge_id)}/undo")
+
+    async def changes(self, *, since: int = 0, limit: int = 50) -> Dict[str, Any]:
+        """What changed after a cursor, oldest first (see Geniffy.changes)."""
+        return await self._request("GET", "/v1/changes", params=_changes_params(since, limit))
+
+    async def timezone(self) -> Dict[str, Any]:
+        """Where this user is, as set_timezone left it."""
+        return await self._request("GET", "/v1/timezone")
+
+    async def set_timezone(self, timezone: Optional[str] = None, *, date_order: Optional[str] = None) -> Dict[str, Any]:
+        """Set where this user is, once, so their dates read right (see Geniffy.set_timezone)."""
+        return await self._request("PUT", "/v1/timezone", json=_timezone_body(timezone, date_order))
 
     async def export(self) -> Dict[str, Any]:
         """Everything held, as the user's own copy: the memories, sources and files, and the stories, lessons and
@@ -928,10 +1053,18 @@ class AsyncGeniffy:
         """This month's use, for the whole account, as Geniffy.usage() returns it."""
         return await self._request("GET", "/v1/usage")
 
-    def session(self, session_id: str, *, title: Optional[str] = None,
-                labels: Optional[Labels] = None) -> "AsyncSession":
+    def session(self, session_id: str, *, title: Optional[str] = None, labels: Optional[Labels] = None,
+                timezone: Optional[str] = None) -> "AsyncSession":
         """An agent's or a chat's session, saved as it goes, as Geniffy.session() does it."""
-        return AsyncSession(self, session_id, title, labels)
+        return AsyncSession(self, session_id, title, labels, timezone)
+
+    def wrap(self, client: Any, *, session: Optional[str] = None, project: Optional[str] = None, remember: bool = True,
+             briefing: bool = True, budget_chars: int = 6000, instructions: Optional[str] = None,
+             on_error: Optional[Any] = None, own_memory: bool = False) -> Any:
+        """A model client that remembers, in one line: AsyncAnthropic or AsyncOpenAI (see Geniffy.wrap)."""
+        from ._wrap import wrap
+        return wrap(self, client, session=session, project=project, remember=remember, briefing=briefing,
+                    budget_chars=budget_chars, instructions=instructions, on_error=on_error, own_memory=own_memory)
 
     async def spaces(self) -> List[Dict[str, Any]]:
         """Which of your users have memory, busiest first."""
@@ -958,8 +1091,9 @@ class AsyncMemories:
     async def add(self, text: Optional[str] = None, *, url: Optional[str] = None,
                   messages: Optional[List[Dict[str, Any]]] = None, title: Optional[str] = None,
                   said_at: SaidAt = None, external_id: Optional[str] = None,
-                  labels: Optional[Labels] = None, session: Optional[str] = None) -> Source:
-        body = _add_body(text, url, messages, title, said_at, external_id, labels, session)
+                  labels: Optional[Labels] = None, session: Optional[str] = None,
+                  timezone: Optional[str] = None) -> Source:
+        body = _add_body(text, url, messages, title, said_at, external_id, labels, session, timezone)
         out = await self._c._request("POST", "/v1/memories", json=body)
         return Source.from_json(out["source"])
 
@@ -1043,6 +1177,22 @@ class AsyncSources:
         else:
             await self._c._request("DELETE", "/v1/sources", params={"external_id": str(external_id)})
 
+    async def text(self, source_id: Optional[str] = None, *, external_id: Optional[str] = None) -> str:
+        _one_source(source_id, external_id)
+        sid = source_id if external_id is None else (await self.get(external_id=external_id)).id
+        parts: List[str] = []
+        offset: Optional[int] = 0
+        while offset is not None:
+            out = await self._c._request("GET", f"/v1/sources/{sid}/text", params={"offset": offset, "limit": _TEXT_PAGE})
+            parts.append(str(out.get("text") or ""))
+            offset = out.get("next")
+        return "".join(parts)
+
+    async def learn_again(self, source_id: Optional[str] = None, *, external_id: Optional[str] = None) -> Source:
+        _one_source(source_id, external_id)
+        sid = source_id if external_id is None else (await self.get(external_id=external_id)).id
+        return Source.from_json((await self._c._request("POST", f"/v1/sources/{sid}/learn"))["source"])
+
     async def wait(self, source_id: str, *, timeout: float = 120.0, interval: float = 2.0) -> Source:
         deadline = time.monotonic() + timeout
         while True:
@@ -1115,8 +1265,8 @@ class Session:
     call, so a session of any length is never sent twice. Made by client.session(id)."""
 
     def __init__(self, client: Geniffy, session_id: str, title: Optional[str] = None,
-                 labels: Optional[Labels] = None):
-        self._c, self.id, self.title, self.labels = client, str(session_id), title, labels
+                 labels: Optional[Labels] = None, timezone: Optional[str] = None):
+        self._c, self.id, self.title, self.labels, self.timezone = client, str(session_id), title, labels, timezone
         self._last: Optional[str] = None
         self._at = 0   # where the last message sent was: how many messages, up to and including it
 
@@ -1127,7 +1277,8 @@ class Session:
         start = len(whole) - len(new)
         for i in range(0, len(new), _SESSION_CALL):
             part = new[i:i + _SESSION_CALL]
-            src = self._c.memories.add(messages=part, session=self.id, title=self.title, labels=self.labels)
+            src = self._c.memories.add(messages=part, session=self.id, title=self.title, labels=self.labels,
+                                       timezone=self.timezone)
             self._last, self._at = _message_key(part[-1]), start + i + len(part)
         return src
 
@@ -1136,8 +1287,8 @@ class AsyncSession:
     """Session, for AsyncGeniffy. Made by client.session(id)."""
 
     def __init__(self, client: AsyncGeniffy, session_id: str, title: Optional[str] = None,
-                 labels: Optional[Labels] = None):
-        self._c, self.id, self.title, self.labels = client, str(session_id), title, labels
+                 labels: Optional[Labels] = None, timezone: Optional[str] = None):
+        self._c, self.id, self.title, self.labels, self.timezone = client, str(session_id), title, labels, timezone
         self._last: Optional[str] = None
         self._at = 0
 
@@ -1147,6 +1298,7 @@ class AsyncSession:
         start = len(whole) - len(new)
         for i in range(0, len(new), _SESSION_CALL):
             part = new[i:i + _SESSION_CALL]
-            src = await self._c.memories.add(messages=part, session=self.id, title=self.title, labels=self.labels)
+            src = await self._c.memories.add(messages=part, session=self.id, title=self.title, labels=self.labels,
+                                             timezone=self.timezone)
             self._last, self._at = _message_key(part[-1]), start + i + len(part)
         return src

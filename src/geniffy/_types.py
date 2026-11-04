@@ -33,7 +33,8 @@ class Memory:
     about: Optional[str] = None
     status: str = "current"            # current, or clash when two memories disagree
     learned_at: Optional[str] = None
-    said_at: Optional[str] = None
+    said_at: Optional[str] = None      # when it was said
+    date: Optional[str] = None         # the day it is about, when it is about one
     source: Optional[SourceRef] = None
     quote: Optional[str] = None        # the sentence it came from (on get())
     raw: Dict[str, Any] = field(default_factory=dict, repr=False)
@@ -42,8 +43,8 @@ class Memory:
     def from_json(cls, d: Dict[str, Any]) -> "Memory":
         return cls(id=int(d["id"]), text=str(d.get("text") or ""), kind=str(d.get("kind") or "detail"),
                    about=d.get("about"), status=str(d.get("status") or "current"), learned_at=d.get("learned_at"),
-                   said_at=d.get("said_at"), source=SourceRef.from_json(d.get("source")), quote=d.get("quote"),
-                   raw=d)
+                   said_at=d.get("said_at"), date=d.get("date"), source=SourceRef.from_json(d.get("source")),
+                   quote=d.get("quote"), raw=d)
 
 
 @dataclass

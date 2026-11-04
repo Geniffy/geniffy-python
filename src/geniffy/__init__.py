@@ -6,6 +6,8 @@
     g.memories.add("Priya Nair signs the Lumen renewal, and it comes up in March.")
     print(g.ask("Who signs the Lumen renewal?").answer)
 
+A model client that remembers, in one line: client.space(user.id).wrap(Anthropic(), session=chat.id).
+
 Claude's memory tool, stored in Geniffy, is in geniffy.claude (pip install "geniffy[claude]"). Memory for Pipecat
 voice agents is in geniffy.pipecat (pip install "geniffy[pipecat]", Python 3.11 or later).
 """
