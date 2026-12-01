@@ -132,6 +132,13 @@ def test_the_briefing_goes_just_before_the_callers_words_and_the_system_prompt_s
     assert memory.briefing == BRIEFING
 
 
+def params(adapter, ctx, **kw):
+    """What an LLM service would send, from its adapter, whichever Pipecat: get_llm_invocation_params returns the
+    request before Pipecat 1.17 and a coroutine of it from 1.17 on."""
+    out = adapter.get_llm_invocation_params(ctx, **kw)
+    return asyncio.run(out) if asyncio.iscoroutine(out) else out
+
+
 def test_the_briefing_reaches_the_model_whatever_sets_the_system_instruction():
     """Anthropic, Bedrock and Gemini send a context's system message as the system prompt, and drop it when the
     service has a system instruction: set by you, by Pipecat Flows, or by Pipecat itself (an async tool, turn
@@ -148,13 +155,10 @@ def test_the_briefing_reaches_the_model_whatever_sets_the_system_instruction():
         warnings.simplefilter("always")
         for system in (None, "You are Kestrel's phone agent.", "ASYNC TOOLS: ..."):
             requests = [
-                AnthropicLLMAdapter().get_llm_invocation_params(ctx, enable_prompt_caching=False,
-                                                                system_instruction=system)["messages"],
-                AWSBedrockLLMAdapter().get_llm_invocation_params(ctx, system_instruction=system)["messages"],
-                OpenAILLMAdapter().get_llm_invocation_params(ctx, system_instruction=system,
-                                                             convert_developer_to_user=False)["messages"],
-                OpenAILLMAdapter().get_llm_invocation_params(ctx, system_instruction=system,
-                                                             convert_developer_to_user=True)["messages"],
+                params(AnthropicLLMAdapter(), ctx, enable_prompt_caching=False, system_instruction=system)["messages"],
+                params(AWSBedrockLLMAdapter(), ctx, system_instruction=system)["messages"],
+                params(OpenAILLMAdapter(), ctx, system_instruction=system, convert_developer_to_user=False)["messages"],
+                params(OpenAILLMAdapter(), ctx, system_instruction=system, convert_developer_to_user=True)["messages"],
             ]
             for sent in map(lambda r: json.dumps(r, default=str), requests):
                 assert "Asha pays the invoice" in sent and "Keep answers short." in sent
@@ -163,7 +167,7 @@ def test_the_briefing_reaches_the_model_whatever_sets_the_system_instruction():
     persona = convo(("system", "You are Kestrel Foods' agent."), ("user", "When is my invoice due?"))
     run(GeniffyMemory(client([]).space("caller_1"), save=False), LLMContextFrame(persona))
     with warnings.catch_warnings(record=True):   # the app's own system message: Pipecat says it is deprecated
-        sent = AnthropicLLMAdapter().get_llm_invocation_params(persona, enable_prompt_caching=False)
+        sent = params(AnthropicLLMAdapter(), persona, enable_prompt_caching=False)
     assert sent["system"] == "You are Kestrel Foods' agent." and "Asha pays" in json.dumps(sent["messages"])
 
 
