@@ -110,6 +110,27 @@ gpt.responses.create(model="gpt-5.5", input="What did I say about refunds?")
 - A client with no space is refused, since every user of your app would land in your own memory. For your own memory,
   pass `own_memory=True`.
 
+## Skills: what worked, at the moment it is needed
+
+An agent that saves its runs, tool calls and results included (`session().save()` or `wrap()`), gets skills: a fix a
+run proved, kept with its steps, how to check it and the line that proved it. When one of your agent's tools fails, ask
+for the skills that bear on that error and put their cards into its next prompt:
+
+```python
+found = mem.skills.match(error, command=command, project="checkout")   # [] when nothing fits
+if found:
+    hint = "\n\n".join(s["card"] for s in found)
+...
+mem.skills.outcome(found[0]["id"], helped=True)   # or False when the same error came back
+```
+
+- **The error's own words decide**, so the same error seen again brings its fix and an unrelated one brings nothing.
+  Read, not written by a model, so it is fast enough for every failed call. Leave secrets out of what you send.
+- **Skills keep score.** `helped` and `failed` are counted on each one, and a skill that fails three times without ever
+  helping retires.
+- `skills.list(project)` lists them; `skills.check(id, ok=False, missing=[...])` parks one whose files or names are
+  gone. The coding-agent add-ons (Claude Code, Cursor, Codex, OpenCode) do all of this by themselves.
+
 ## When something changes
 
 Memory stays current by itself. `changes()` says what ended, was replaced, was done or moved after a cursor, so an agent

@@ -29,7 +29,7 @@ from ._errors import APIConnectionError, GeniffyError, NotFoundError, from_respo
 from ._types import (Answer, File, FileInfo, FilePage, Key, Kind, Memory, MemoryDetail, MemoryPage, Source,
                      SourcePage)
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 DEFAULT_BASE_URL = "https://api.geniffy.com"
 # Each region's address, by name. An account's memory is stored in the region it was made in, and its key works only
 # there, so a client calls that region; "in" is the default.
@@ -295,6 +295,24 @@ def _project_params(project: Optional[str], **more: Any) -> Dict[str, Any]:
     return out
 
 
+def _match_body(error: str, command: Optional[str], project: Optional[str], limit: int) -> Dict[str, Any]:
+    """What /v1/skills/match takes: the error as the agent saw it (its first and last lines, when it is long, since a
+    traceback or a test run says what went wrong at its end), then the command on a line of its own."""
+    lines = [line.rstrip() for line in str(error or "").split("\n") if line.strip()]
+    if len(lines) > 15:
+        said = "\n".join(lines[:7])[:1200] + "\n...\n" + "\n".join(lines[-8:])[-1200:]
+    else:
+        said = "\n".join(lines)[:2500]
+    cmd = (command or "").strip()
+    text = (said + (f"\n$ {cmd[:500]}" if cmd else "")).strip()
+    if not text:
+        raise ValueError("Pass the error your agent saw, as the tool printed it.")
+    body: Dict[str, Any] = {"text": text[:4000], "k": max(1, min(10, int(limit)))}
+    if project:
+        body["project"] = project
+    return body
+
+
 # ── blocking ──────────────────────────────────────────────────────────────────
 class Geniffy:
     """A person's memory, from Python. Every call reaches only the memory of the key's owner.
@@ -329,6 +347,7 @@ class Geniffy:
         self.files = Files(self)
         self.keys = Keys(self)
         self.sections = Sections(self)
+        self.skills = Skills(self)
 
     def space(self, space: Union[str, int]) -> "Geniffy":
         """The same client, pointed at one of YOUR users. It shares this client's connection pool,
@@ -683,6 +702,70 @@ class Keys:
         self._c._request("DELETE", f"/v1/keys/{int(key_id)}")
 
 
+class Skills:
+    """Skills: how-tos a session proved, each with its steps, how to check it and the proof that it worked. A coding
+    agent with a Geniffy add-on gets them by itself; so does any agent of yours that saves its runs with
+    session().save() or wrap(), tool calls and results included. When one of its tools fails, match() the error and
+    put each card into the agent's next prompt; once it is clear whether that fixed it, say so with outcome():
+
+        found = mem.skills.match(error, command=command, project="checkout")
+        if found:
+            hint = "\n\n".join(s["card"] for s in found)
+        ...
+        mem.skills.outcome(found[0]["id"], helped=True)
+    """
+
+    def __init__(self, client: Geniffy):
+        self._c = client
+
+    def list(self, project: Optional[str] = None, *, limit: int = 50) -> List[Dict[str, Any]]:
+        """This memory's skills, strongest first: statement, applies_when, why, steps, check, proof, mentions (the
+        files, commands, names and errors each uses), uses, helped, failed, review (live, or parked while something
+        it names is missing) and card, the skill as an agent reads it."""
+        return list(self._c._request("GET", "/v1/skills", params=_project_params(project, limit=limit)).get("skills") or [])
+
+    def match(self, error: str, *, command: Optional[str] = None, project: Optional[str] = None,
+              limit: int = 3) -> List[Dict[str, Any]]:
+        """The skills that bear on an error, best first, the moment it appears. A skill comes back only when the
+        error's own words agree with what it is for, so the same error seen again brings its fix and an unrelated
+        one brings an empty list. Read, not written by a model: fast enough for every failed tool call. Leave
+        secrets out of what you send."""
+        return list(self._c._request("POST", "/v1/skills/match",
+                                     json=_match_body(error, command, project, limit)).get("skills") or [])
+
+    def check(self, skill_id: int, *, ok: bool, missing: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Say whether the files and names a skill uses are still there. Something gone parks the skill (never
+        handed out) until it is found again; still gone a day later, it retires."""
+        return dict(self._c._request("POST", f"/v1/skills/{int(skill_id)}/check",
+                                     json={"ok": bool(ok), "missing": [str(m) for m in (missing or [])][:12]}))
+
+    def outcome(self, skill_id: int, *, helped: bool) -> Dict[str, Any]:
+        """Say what happened after a skill was handed out: helped=True when the work it was for then passed, False
+        when the same error came back. Both are counted on the skill; one that fails three times without ever
+        helping retires."""
+        return dict(self._c._request("POST", f"/v1/skills/{int(skill_id)}/outcome", json={"helped": bool(helped)}))
+
+    def report(self, month: Optional[str] = None, *, project: Optional[str] = None) -> Dict[str, Any]:
+        """A month of skills in numbers (UTC): learned, handed (to an agent, for an error), helped (the work then
+        passed), failed (the same error came back), parked, restored and retired; live_now and parked_now; and top,
+        the skills that helped most that month. month is "YYYY-MM"; left out, this month."""
+        params = {k: v for k, v in {"month": month, "project": project}.items() if v}
+        return dict(self._c._request("GET", "/v1/skills/report", params=params))
+
+    def retired(self, project: Optional[str] = None, *, limit: int = 50) -> List[Dict[str, Any]]:
+        """The skills that retired, latest first, each with retired_by (check: its code was gone; outcome: it failed
+        three times without ever helping; person), retired_at and what was missing."""
+        return list(self._c._request("GET", "/v1/skills/retired", params=_project_params(project, limit=limit)).get("skills") or [])
+
+    def retire(self, skill_id: int) -> Dict[str, Any]:
+        """Stop handing a skill out. It stays as history, and restore() brings it back."""
+        return dict(self._c._request("POST", f"/v1/skills/{int(skill_id)}/review", json={"action": "retire"}))
+
+    def restore(self, skill_id: int) -> Dict[str, Any]:
+        """Bring back a skill that retired, for any reason: live again, its failures forgiven."""
+        return dict(self._c._request("POST", f"/v1/skills/{int(skill_id)}/review", json={"action": "restore"}))
+
+
 def _section_body(name: str, description: str, keywords: Optional[List[str]], topics: Optional[List[str]]) -> Dict[str, Any]:
     return {"name": name, "description": description, "keywords": list(keywords or []), "topics": list(topics or [])}
 
@@ -737,6 +820,40 @@ class AsyncKeys:
 
     async def revoke(self, key_id: int) -> None:
         await self._c._request("DELETE", f"/v1/keys/{int(key_id)}")
+
+
+class AsyncSkills:
+    def __init__(self, client: AsyncGeniffy):
+        self._c = client
+
+    async def list(self, project: Optional[str] = None, *, limit: int = 50) -> List[Dict[str, Any]]:
+        return list((await self._c._request("GET", "/v1/skills", params=_project_params(project, limit=limit))).get("skills") or [])
+
+    async def match(self, error: str, *, command: Optional[str] = None, project: Optional[str] = None,
+                    limit: int = 3) -> List[Dict[str, Any]]:
+        return list((await self._c._request("POST", "/v1/skills/match",
+                                            json=_match_body(error, command, project, limit))).get("skills") or [])
+
+    async def check(self, skill_id: int, *, ok: bool, missing: Optional[List[str]] = None) -> Dict[str, Any]:
+        return dict(await self._c._request("POST", f"/v1/skills/{int(skill_id)}/check",
+                                           json={"ok": bool(ok), "missing": [str(m) for m in (missing or [])][:12]}))
+
+    async def outcome(self, skill_id: int, *, helped: bool) -> Dict[str, Any]:
+        return dict(await self._c._request("POST", f"/v1/skills/{int(skill_id)}/outcome", json={"helped": bool(helped)}))
+
+    async def report(self, month: Optional[str] = None, *, project: Optional[str] = None) -> Dict[str, Any]:
+        params = {k: v for k, v in {"month": month, "project": project}.items() if v}
+        return dict(await self._c._request("GET", "/v1/skills/report", params=params))
+
+    async def retired(self, project: Optional[str] = None, *, limit: int = 50) -> List[Dict[str, Any]]:
+        return list((await self._c._request("GET", "/v1/skills/retired",
+                                            params=_project_params(project, limit=limit))).get("skills") or [])
+
+    async def retire(self, skill_id: int) -> Dict[str, Any]:
+        return dict(await self._c._request("POST", f"/v1/skills/{int(skill_id)}/review", json={"action": "retire"}))
+
+    async def restore(self, skill_id: int) -> Dict[str, Any]:
+        return dict(await self._c._request("POST", f"/v1/skills/{int(skill_id)}/review", json={"action": "restore"}))
 
 
 def _need_labels(labels: Optional[LabelFilter]) -> None:
@@ -922,6 +1039,7 @@ class AsyncGeniffy:
         self.files = AsyncFiles(self)
         self.keys = AsyncKeys(self)
         self.sections = AsyncSections(self)
+        self.skills = AsyncSkills(self)
 
     def space(self, space: Union[str, int]) -> "AsyncGeniffy":
         """The same client, pointed at one of YOUR users. Shares this client's connection pool. A blank

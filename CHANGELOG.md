@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.0
+
+- `skills`: how-tos a session proved, each with its steps, how to check it and the proof that it worked, for any agent
+  that saves its runs with `session().save()` or `wrap()`, tool calls included. `skills.match(error, command=...,
+  project=...)` brings the ones that bear on an error the moment a tool fails (an unrelated error brings an empty list);
+  put each `card` into the agent's next prompt. `skills.outcome(id, helped=...)` says whether it fixed the work, and a
+  skill that fails three times without ever helping retires. `skills.list()` and `skills.check(id, ok=..., missing=...)`
+  too, sync and async, on a bound space as well. A long error is sent as its first and last lines, where a traceback
+  says what went wrong.
+- `skills.report(month)`: a month of skills in numbers (learned, handed out, helped, failed, retired) and the ones
+  that helped most. `skills.retired()` lists the ones that retired, with why; `skills.retire(id)` and
+  `skills.restore(id)` are a person's word on one.
+
 ## 0.6.0
 
 - `mem.wrap(client)`: a model client that remembers, in one line. Hand it an Anthropic or OpenAI client and use what
