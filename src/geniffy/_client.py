@@ -295,12 +295,19 @@ def _project_params(project: Optional[str], **more: Any) -> Dict[str, Any]:
     return out
 
 
+_ERROR_LINE = re.compile(r"^\s*E\s{2,}\S|\b\w*(Error|Exception)\b|\bfatal\b|\bcannot\b|\bnot found\b|\bno such\b"
+                         r"|\bFAIL(ED)?\b", re.I)
+
+
 def _match_body(error: str, command: Optional[str], project: Optional[str], limit: int) -> Dict[str, Any]:
-    """What /v1/skills/match takes: the error as the agent saw it (its first and last lines, when it is long, since a
-    traceback or a test run says what went wrong at its end), then the command on a line of its own."""
+    """What /v1/skills/match takes: the error as the agent saw it, then the command on a line of its own. A long error
+    goes as its first and last lines and, from between them, the lines that read as an error: a traceback or a test
+    run says what went wrong at its end, pytest's collection errors in the middle."""
     lines = [line.rstrip() for line in str(error or "").split("\n") if line.strip()]
     if len(lines) > 15:
-        said = "\n".join(lines[:7])[:1200] + "\n...\n" + "\n".join(lines[-8:])[-1200:]
+        middle = [line for line in lines[6:-6] if _ERROR_LINE.search(line)][:6]
+        parts = ["\n".join(lines[:6])[:1000], "..."] + (["\n".join(middle)[:1000], "..."] if middle else [])
+        said = "\n".join(parts + ["\n".join(lines[-6:])[-1000:]])
     else:
         said = "\n".join(lines)[:2500]
     cmd = (command or "").strip()

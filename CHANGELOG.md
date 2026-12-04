@@ -7,8 +7,8 @@
   project=...)` brings the ones that bear on an error the moment a tool fails (an unrelated error brings an empty list);
   put each `card` into the agent's next prompt. `skills.outcome(id, helped=...)` says whether it fixed the work, and a
   skill that fails three times without ever helping retires. `skills.list()` and `skills.check(id, ok=..., missing=...)`
-  too, sync and async, on a bound space as well. A long error is sent as its first and last lines, where a traceback
-  says what went wrong.
+  too, sync and async, on a bound space as well. A long error is sent as its first and last lines and the lines
+  between them that read as an error.
 - `skills.report(month)`: a month of skills in numbers (learned, handed out, helped, failed, retired) and the ones
   that helped most. `skills.retired()` lists the ones that retired, with why; `skills.retire(id)` and
   `skills.restore(id)` are a person's word on one.
