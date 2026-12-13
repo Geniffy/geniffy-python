@@ -121,6 +121,20 @@ def test_search_full_brings_lessons_stories_and_promises():
     assert out["lessons"][0]["statement"].endswith("pooler") and out["intentions"][0]["what"] == "Call Asha on Monday"
     assert seen[-1][1] == {"q": "payment", "limit": 5}
     assert [m.text for m in g.search("payment")] == ["Asha pays on Monday."], "search() is unchanged"
+    assert out["saved"] == [], "an API from before 0.8.0 sends no saved text"
+
+
+def test_search_full_brings_saved_text_found_by_its_own_words():
+    """0.8.0: a save is found from the moment it returns, before its memories are learned: the API's search brings
+    the saved words that match (outsider test, 12 Dec 2026)."""
+    said = {"text": "Rahim owes 450 taka, to pay next Monday.", "status": "saved",
+            "source": {"id": "src_1", "kind": "note", "title": "Rahim owes 450 taka, to pay next Monday."}}
+
+    def h(r: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=dict(FOUND, memories=[], counts={}, total=0, saved=[said]))
+    g = Geniffy(api_key=KEY, http_client=httpx.Client(transport=httpx.MockTransport(h)))
+    out = g.search_full("What does Rahim owe?")
+    assert out["memories"] == [] and out["saved"] == [said]
 
 
 def test_search_full_async():

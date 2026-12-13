@@ -25,11 +25,12 @@ from urllib.parse import quote
 
 import httpx
 
-from ._errors import APIConnectionError, GeniffyError, NotFoundError, from_response
+from ._errors import (APIConnectionError, AuthenticationError, BadRequestError, GeniffyError, NotFoundError,
+                      from_response)
 from ._types import (Answer, File, FileInfo, FilePage, Key, Kind, Memory, MemoryDetail, MemoryPage, Source,
                      SourcePage)
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 DEFAULT_BASE_URL = "https://api.geniffy.com"
 # Each region's address, by name. An account's memory is stored in the region it was made in, and its key works only
 # there, so a client calls that region; "in" is the default.
@@ -49,12 +50,66 @@ LabelFilter = Dict[str, Union[str, List[str]]]
 _INTEGRATION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}/[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")
 
 
+# The docs' own stand-in for a key, and the usual others: sent, each is refused by the API with a sentence that only says
+# the key is wrong. Caught here, the client says where the stand-in came from before any call is made. Only these
+# are refused here: whether a real-looking key works is the API's to say, so a key of a shape this version does not
+# know is never turned away by it.
+_PLACEHOLDER = re.compile(r"^(?:gnf_live_)?(?:\.{2,}|\u2026|x{3,}|\*{3,}|<[^>]*>|\{[^}]*\}|\[[^\]]*\]|"
+                          r"(?:your|my)?[_-]?(?:geniffy)?[_-]?(?:api)?[_-]?(?:key|token|secret)(?:[_-]?here)?)$", re.I)
+_KEY_HOME = "Make one at https://geniffy.com/app/api/keys (in the Geniffy app: API, Keys)."
+
+
+def _tidy_key(key: str) -> str:
+    """A key as it was meant: without the quotes or spaces a .env file, a shell or a copy and paste left around it."""
+    k = (key or "").strip()
+    while len(k) >= 2 and k[0] == k[-1] and k[0] in "\"'`":
+        k = k[1:-1].strip()
+    return re.sub(r"\s+", "", k.strip("\"'`"))
+
+
+def _dotenv_key(folder: Optional[str] = None) -> Tuple[str, str]:
+    """GENIFFY_API_KEY from a .env file in the folder the program runs in, and the file's path; ("", "") without one.
+    Only that one line is read, and nothing is put in the environment: the file is a place a key is kept, not a
+    configuration this client applies."""
+    path = os.path.join(folder or os.getcwd(), ".env")
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return "", ""
+    for line in lines:
+        m = re.match(r"^\s*(?:export\s+)?GENIFFY_API_KEY\s*=\s*(.*)$", line)
+        if not m:
+            continue
+        value, quote_mark = m.group(1).strip(), m.group(1).strip()[:1]
+        if quote_mark in ("'", '"'):
+            end = value.find(quote_mark, 1)                       # KEY="value"  # a comment
+            value = value[1:end] if end > 0 else value[1:]
+        else:
+            value = re.split(r"\s+#", value, maxsplit=1)[0]     # KEY=value  # a comment
+        return _tidy_key(value), path
+    return "", ""
+
+
+def _api_key(api_key: Optional[str]) -> str:
+    """The key: api_key, else GENIFFY_API_KEY, else GENIFFY_API_KEY in a .env file where the program runs. Each is
+    used only when the one before it is not set, so a key passed or set in the environment always wins."""
+    given, said = (api_key, "api_key") if (api_key or "").strip() else (os.environ.get("GENIFFY_API_KEY"), "GENIFFY_API_KEY")
+    key = _tidy_key(given or "")
+    if not key:
+        key, path = _dotenv_key()
+        said = f"GENIFFY_API_KEY in {path}"
+    if not key:
+        raise AuthenticationError("No API key. Pass api_key=..., set GENIFFY_API_KEY, or put the line "
+                                  "GENIFFY_API_KEY=gnf_live_... in a .env file in the folder you run from. " + _KEY_HOME)
+    if _PLACEHOLDER.match(key):
+        raise AuthenticationError(f"{said} holds {key[:24]!r}, the example from the docs, not a key. " + _KEY_HOME)
+    return key
+
+
 def _settings(api_key: Optional[str], base_url: Optional[str],
               integration: Optional[str] = None, region: Optional[str] = None) -> Tuple[str, str, Dict[str, str]]:
-    key = (api_key or os.environ.get("GENIFFY_API_KEY") or "").strip()
-    if not key:
-        raise GeniffyError("No API key. Pass api_key=... or set GENIFFY_API_KEY. "
-                           "Make one in the Geniffy app under Connect, API keys.")
+    key = _api_key(api_key)
     url = _base_url(base_url, region)
     agent = f"geniffy-python/{__version__}"
     if integration:
@@ -96,8 +151,19 @@ def _base_url(base_url: Optional[str], region: Optional[str]) -> str:
 
 def _search_full(out: Dict[str, Any]) -> Dict[str, Any]:
     return {"memories": [Memory.from_json(m) for m in out.get("memories") or []],
+            # 0.8.0: saved text whose own words match, found from the moment it is saved (left out by an older API)
+            "saved": list(out.get("saved") or []),
             "lessons": list(out.get("lessons") or []), "episodes": list(out.get("episodes") or []),
             "intentions": list(out.get("intentions") or [])}
+
+
+# The API's own words for a space name it refuses (the server's service.BAD_SPACE), so a name refused here reads as one
+# refused there. Only what cannot travel at all is refused here: a space goes in a header, and a header holds no
+# letter outside ASCII (httpx raised UnicodeEncodeError for "রহিম", outside any GeniffyError; outsider test,
+# 12 Dec 2026). The rest of the rule is the API's to apply, so a name a later API allows is never refused by this one.
+BAD_SPACE = ("A space is your own name for one of your users: up to 128 letters, digits, dots, dashes, underscores, "
+             "@ or +, starting with a letter, a digit or +, like customer_1042, rina.das@example.com or "
+             "+14155550123.")
 
 
 def _space_name(space: Any, what: str = "space()") -> str:
@@ -111,6 +177,10 @@ def _space_name(space: Any, what: str = "space()") -> str:
         raise ValueError(f"{what} got a blank space. A client with no space reads your own memory, so a user "
                          "with no id would land in it. Pass the user's id, or use the client itself for your "
                          "own memory.")
+    if any(not (32 <= ord(c) < 127) for c in name):
+        raise BadRequestError(BAD_SPACE + " This one has letters outside A to Z: name the space by your own id for the "
+                              "person (a number, an email address or a phone number), and keep their name in what "
+                              "you save.", code="bad_space")
     return name
 
 
@@ -277,6 +347,28 @@ def _changes_params(since: int, limit: int) -> Dict[str, Any]:
     return {"since": int(since), "limit": int(limit)}
 
 
+def _unreached(base: str, error: Exception, timeout: float) -> str:
+    """Why a call never arrived, in words: where it went and the reason ("Couldn't reach Geniffy: ConnectError." told
+    nobody anything; outsider test, 12 Dec 2026)."""
+    if isinstance(error, httpx.TimeoutException):
+        return f"Geniffy at {base} did not answer within {timeout:g} seconds."
+    why = str(error).strip()
+    return f"Couldn't reach Geniffy at {base}: {why or type(error).__name__}."
+
+
+def _person_path(space_id: str, call: str) -> str:
+    if not space_id:
+        raise ValueError(f"{call} is for one of your users: client.space(\"customer_1042\").{call.rstrip('()')}(...)")
+    return f"/v1/spaces/{quote(space_id, safe='')}"
+
+
+def _person_body(name: Optional[str], about: Optional[str]) -> Dict[str, Any]:
+    body = {k: str(v) for k, v in (("name", name), ("about", about)) if v is not None}
+    if not body:
+        raise ValueError("Pass name, about, or both: only what you pass changes.")
+    return body
+
+
 def _timezone_body(timezone: Optional[str], date_order: Optional[str]) -> Dict[str, Any]:
     if timezone is None and date_order is None:
         raise ValueError("Pass a timezone (an IANA zone or an offset such as +05:30), date_order, or both.")
@@ -359,8 +451,8 @@ class Geniffy:
     def space(self, space: Union[str, int]) -> "Geniffy":
         """The same client, pointed at one of YOUR users. It shares this client's connection pool,
         so one per request is cheap. `space` is your own name for that user, the id you already give
-        them: up to 128 letters, digits, dots, dashes or underscores, so an id rather than an email. A
-        blank one (or None) is refused rather than read as your own memory."""
+        them: up to 128 letters, digits, dots, dashes, underscores, @ or +, so an id, an email address or a phone
+        number. A blank one (or None) is refused rather than read as your own memory."""
         return Geniffy(self._api_key, base_url=self._base_url, timeout=self._timeout,
                        max_retries=self.max_retries, http_client=self._http, space=_space_name(space),
                        integration=self._integration, region=self._region)
@@ -376,7 +468,7 @@ class Geniffy:
                 time.sleep(_delay(attempt, response))
                 continue
             if error is not None:
-                raise APIConnectionError(f"Couldn't reach Geniffy: {type(error).__name__}.") from error
+                raise APIConnectionError(_unreached(self._url, error, self._timeout)) from error
             assert response is not None
             body = _body(response)
             if response.status_code >= 400:
@@ -400,8 +492,9 @@ class Geniffy:
                     labels: Optional[LabelFilter] = None) -> Dict[str, Any]:
         """The same search, with everything else the memory learned that bears on q: the memories (as Memory),
         then the lessons (rules and how-tos), episodes (what happened) and intentions (open promises) that match
-        it, by meaning and by the words themselves, each naming its source. With labels, or a kind other than
-        all, only memories come back."""
+        it, by meaning and by the words themselves, each naming its source. `saved` holds saved text whose own
+        words match ({"text", "status", "source"}), so what was added a moment ago is found before its memories
+        are learned. With labels, or a kind other than all, only memories come back."""
         out = self._request("POST", "/v1/search", json=_search_body(q, limit, kind, labels))
         return _search_full(out)
 
@@ -569,6 +662,17 @@ User: {question}"
         from ._wrap import wrap
         return wrap(self, client, session=session, project=project, remember=remember, briefing=briefing,
                     budget_chars=budget_chars, instructions=instructions, on_error=on_error, own_memory=own_memory)
+
+    def person(self) -> Dict[str, Any]:
+        """Who this user is, as set_person() left it: {"space", "name", "about", "timezone", "date_order"}."""
+        return self._request("GET", _person_path(self.space_id, "person()"))
+
+    def set_person(self, name: Optional[str] = None, *, about: Optional[str] = None) -> Dict[str, Any]:
+        """Say who this user is. Named, what is said about them by name (a doctor's note, a support chat, an email
+        about them) is theirs and kept; unnamed, it reads like someone else's health, faith or record and is held
+        back. Naming them later keeps what was held back about them ("released" counts it). about: a few lines that
+        help read what they say. "" clears either; only what you pass changes."""
+        return self._request("PATCH", _person_path(self.space_id, "set_person()"), json=_person_body(name, about))
 
     def spaces(self) -> List[Dict[str, Any]]:
         """Which of your users have memory, busiest first."""
@@ -1066,7 +1170,7 @@ class AsyncGeniffy:
                 await asyncio.sleep(_delay(attempt, response))
                 continue
             if error is not None:
-                raise APIConnectionError(f"Couldn't reach Geniffy: {type(error).__name__}.") from error
+                raise APIConnectionError(_unreached(self._url, error, self._timeout)) from error
             assert response is not None
             body = _body(response)
             if response.status_code >= 400:
@@ -1190,6 +1294,14 @@ class AsyncGeniffy:
         from ._wrap import wrap
         return wrap(self, client, session=session, project=project, remember=remember, briefing=briefing,
                     budget_chars=budget_chars, instructions=instructions, on_error=on_error, own_memory=own_memory)
+
+    async def person(self) -> Dict[str, Any]:
+        """Who this user is, as set_person() left it: {"space", "name", "about", "timezone", "date_order"}."""
+        return await self._request("GET", _person_path(self.space_id, "person()"))
+
+    async def set_person(self, name: Optional[str] = None, *, about: Optional[str] = None) -> Dict[str, Any]:
+        """Say who this user is: what is said about them by name is then theirs and kept (see Geniffy.set_person)."""
+        return await self._request("PATCH", _person_path(self.space_id, "set_person()"), json=_person_body(name, about))
 
     async def spaces(self) -> List[Dict[str, Any]]:
         """Which of your users have memory, busiest first."""

@@ -11,8 +11,8 @@ import httpx
 import pytest
 
 import geniffy
-from geniffy import (AsyncGeniffy, AuthenticationError, BadRequestError, Geniffy, GeniffyError, InternalServerError,
-                     NotFoundError, UnreadableError)
+from geniffy import (APIConnectionError, AsyncGeniffy, AuthenticationError, BadRequestError, Geniffy, GeniffyError,
+                     InternalServerError, NotFoundError, UnreadableError)
 
 KEY = "gnf_live_" + "k" * 43
 SOURCE = {"id": "a" * 32, "kind": "note", "title": "Priya Nair signs the Lumen renewal.", "status": "reading"}
@@ -42,6 +42,58 @@ def test_a_key_is_required_and_the_message_says_where_to_get_one(monkeypatch):
     assert g.me()["name"] == "Omkar"
     assert str(seen[0].url) == "https://api.example.test/v1/me" and seen[0].headers["authorization"] == f"Bearer {KEY}"
     assert seen[0].headers["user-agent"].startswith("geniffy-python/")
+
+
+def test_the_key_comes_from_the_argument_the_environment_or_a_dotenv_file_in_that_order(monkeypatch, tmp_path):
+    """A newcomer kept the key in .env, as every tutorial does, and got "No API key" (outsider test, 12 Dec 2026).
+    The file is read when nothing else gave a key, and never wins over one that did."""
+    monkeypatch.delenv("GENIFFY_API_KEY", raising=False)
+    monkeypatch.chdir(tmp_path)
+    seen = []
+
+    def client(**kw):
+        return Geniffy(http_client=httpx.Client(transport=httpx.MockTransport(
+            lambda r: seen.append(r.headers["authorization"]) or httpx.Response(200, json={"name": "Omkar"}))), **kw)
+
+    with pytest.raises(AuthenticationError, match="a .env file in the folder you run from"):
+        client()
+    (tmp_path / ".env").write_text('OTHER=1\nexport GENIFFY_API_KEY="' + "gnf_live_" + "e" * 43 + '"  # mine\n',
+                                   encoding="utf-8")
+    client().me()
+    assert seen[-1] == "Bearer gnf_live_" + "e" * 43, "quotes, export and a comment are what a .env file holds"
+    monkeypatch.setenv("GENIFFY_API_KEY", f"  '{KEY}'\n")
+    client().me()
+    assert seen[-1] == f"Bearer {KEY}", "the environment wins over the file, tidied of its quotes"
+    client(api_key="gnf_live_" + "a" * 43).me()
+    assert seen[-1] == "Bearer gnf_live_" + "a" * 43, "and an argument wins over both"
+
+
+def test_the_docs_placeholder_is_refused_before_any_call(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    for placeholder in ("gnf_live_...", "gnf_live_\u2026", "YOUR_API_KEY", "<your key>", "your-key-here"):
+        monkeypatch.setenv("GENIFFY_API_KEY", placeholder)
+        with pytest.raises(AuthenticationError, match="the example from the docs") as e:
+            Geniffy(http_client=httpx.Client(transport=httpx.MockTransport(lambda r: 1 / 0)))
+        assert "GENIFFY_API_KEY holds" in str(e.value), placeholder
+    # a key of a shape this version does not know is the API's to judge, never refused here
+    monkeypatch.setenv("GENIFFY_API_KEY", "gnf_test_" + "k" * 43)
+    Geniffy(http_client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={}))))
+
+
+def test_a_space_that_cannot_travel_in_a_header_is_refused_in_the_apis_own_words():
+    """httpx raised UnicodeEncodeError for a Bengali name, outside any GeniffyError (outsider test, 12 Dec 2026)."""
+    g = make(lambda r: httpx.Response(200, json={"name": "Omkar"}))
+    for name in ("\u09b0\u09b9\u09bf\u09ae", "caf\u00e9", "a\tb"):
+        with pytest.raises(BadRequestError) as e:
+            g.space(name)
+        assert e.value.code == "bad_space" and "rina.das@example.com" in e.value.message, name
+    # an email address and a phone number go as they are; the rest of the rule is the API's to apply
+    sent = []
+    g = make(lambda r: sent.append(r.headers.get("x-geniffy-space")) or httpx.Response(200, json={"name": "Omkar"}))
+    g.space("rina.das+clinic@example.com").me()
+    g.space("+14155550123").me()
+    g.space("user 42").me()
+    assert sent == ["rina.das+clinic@example.com", "+14155550123", "user 42"]
 
 
 def test_adding_a_note_a_link_and_a_file():
@@ -857,3 +909,53 @@ def test_importing_geniffy_does_not_import_anthropic():
 def test_the_memory_tool_without_anthropic_says_how_to_install_it():
     done = run_python("import sys\nsys.modules['anthropic'] = None\nimport geniffy.claude")
     assert done.returncode != 0 and 'pip install "geniffy[claude]"' in done.stderr, done.stderr
+
+
+def test_a_user_is_named_so_what_is_said_of_them_by_name_is_theirs():
+    seen = []
+
+    def handler(r):
+        body = json.loads(r.content) if r.content else None
+        seen.append((r.method, r.url.raw_path.decode(), body))
+        out = {"space": "rina.das@example.com", "name": "Rina Das", "about": None, "timezone": None, "date_order": None}
+        return httpx.Response(200, json=dict(out, released=2) if r.method == "PATCH" else out)
+
+    rina = make(handler).space("rina.das@example.com")
+    assert rina.set_person("Rina Das", about="A patient of Dr Mehta's clinic.")["released"] == 2
+    assert seen[-1] == ("PATCH", "/v1/spaces/rina.das%40example.com",
+                        {"name": "Rina Das", "about": "A patient of Dr Mehta's clinic."})
+    assert rina.person()["name"] == "Rina Das" and seen[-1][:2] == ("GET", "/v1/spaces/rina.das%40example.com")
+    rina.set_person(about="")                       # "" clears, and is sent; only what is passed changes
+    assert seen[-1][2] == {"about": ""}
+    with pytest.raises(ValueError, match="name, about"):
+        rina.set_person()
+    with pytest.raises(ValueError, match=r'client.space\("customer_1042"\).set_person'):
+        make(handler).set_person("Me")              # your own memory has no person to name: it is yours
+
+    async def run():
+        a = AsyncGeniffy(api_key=KEY, http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
+        assert (await a.space("+14155550123").set_person("Rahim"))["released"] == 2
+        assert seen[-1][:2] == ("PATCH", "/v1/spaces/%2B14155550123")
+    asyncio.run(run())
+
+
+def test_an_answer_that_holds_back_says_why():
+    def handler(r):
+        return httpx.Response(200, json={"question": "Does Priya have cancer?", "answer": None, "memories": [],
+                                         "why": "held", "message": "What I have on that is held back."})
+
+    a = make(handler).ask("Does Priya have cancer?")
+    assert a.answer is None and a.why == "held" and str(a) == "What I have on that is held back."
+
+
+def test_a_call_that_never_arrives_says_where_it_went_and_why():
+    def refused(r):
+        raise httpx.ConnectError("[Errno 11001] getaddrinfo failed", request=r)
+
+    def silent(r):
+        raise httpx.ReadTimeout("timed out", request=r)
+
+    with pytest.raises(APIConnectionError, match=r"Couldn't reach Geniffy at https://\S+: \[Errno 11001\] getaddrinfo"):
+        make(refused, max_retries=0).me()
+    with pytest.raises(APIConnectionError, match=r"did not answer within 60 seconds"):
+        make(silent, max_retries=0).me()

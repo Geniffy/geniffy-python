@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.0
+
+- `client.space("customer_1042").set_person("Rina Das", about="...")` says who one of your users is, and `person()`
+  reads it back, sync and async. What is said of them by name, or by "the user", is then theirs: a doctor's note about
+  a patient in the patient's own space is kept, while a third party's private details are still held back. Naming
+  someone later keeps what was held back about them; the answer says how many (`released`).
+- The key: `api_key=`, else `GENIFFY_API_KEY`, else a `GENIFFY_API_KEY=` line in a `.env` file in the folder you run
+  from. Each is used only when the one before it is not set. Quotes and spaces around a key are removed, and the
+  docs' example key, or a variable's name sent as the key, is refused at once with what to do.
+- A space name the API would refuse is refused before any call, in the API's own words: a name with letters outside
+  A to Z used to fail inside the HTTP library. Space names may hold `@` and `+`, so an email address or a phone number
+  can name one.
+- An answer that holds back says why in `why`: `never_told`, `forgotten`, `out_of_date` or `held`.
+- `search_full()` brings `saved`: saved text whose own words match, so what you added a moment ago is found before
+  its memories are learned.
+
 ## 0.7.0
 
 - `skills`: how-tos a session proved, each with its steps, how to check it and the proof that it worked, for any agent

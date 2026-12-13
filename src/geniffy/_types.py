@@ -182,12 +182,14 @@ class FilePage:
 @dataclass
 class Answer:
     """The answer, from your memory only. `answer` is None when nothing you added supports one; `message`
-    then says so."""
+    then says so, and `why` says why in a word: never_told (nothing added says it), forgotten (forgotten on
+    request), out_of_date (what was said no longer holds) or held (it reads as someone else's private detail)."""
     question: str
     answer: Optional[str]
     memories: List[Memory]
     message: Optional[str] = None
     clash: bool = False
+    why: Optional[str] = None
 
     def __str__(self) -> str:
         return self.answer if self.answer is not None else (self.message or "")
@@ -196,4 +198,4 @@ class Answer:
     def from_json(cls, d: Dict[str, Any]) -> "Answer":
         return cls(question=str(d.get("question") or ""), answer=d.get("answer"),
                    memories=[Memory.from_json(m) for m in d.get("memories") or []], message=d.get("message"),
-                   clash=bool(d.get("clash")))
+                   clash=bool(d.get("clash")), why=d.get("why"))
