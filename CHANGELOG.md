@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.9.0
+
+- `webhooks`: told the moment learning ends, instead of waiting on it. `client.webhooks.create(url)` makes one, an
+  https address on a public host, for `source.learned`, `source.failed` or both (the default), with its `secret` shown
+  this once; `list()`, `test(id)` (a ping, sent now), `deliveries(id)` and `delete(id)` too, sync and async.
+- `verify_webhook(body, signature, secret)`, where a delivery lands: checks its `Geniffy-Signature` header and returns
+  the event (`event.type`, `event.source`, `event.space`), or raises `WebhookSignatureError` for a signature that
+  doesn't match or is more than 5 minutes old.
+
 ## 0.8.0
 
 - `client.space("customer_1042").set_person("Rina Das", about="...")` says who one of your users is, and `person()`

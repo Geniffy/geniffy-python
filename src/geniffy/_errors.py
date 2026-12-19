@@ -54,6 +54,11 @@ class UsageLimitError(GeniffyError):
     resets (client.usage() says when), at once with extra learning on, or on a bigger plan. Not retried."""
 
 
+class WebhookSignatureError(GeniffyError):
+    """A delivery that geniffy.webhooks.verify could not prove came from Geniffy, signed with your webhook's secret, in
+    the last few minutes: answer it 400 and do nothing with it."""
+
+
 class InternalServerError(GeniffyError):
     """Geniffy or the memory behind it did not answer (5xx); retried automatically before this is raised."""
 

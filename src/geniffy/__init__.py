@@ -8,17 +8,20 @@
 
 A model client that remembers, in one line: client.space(user.id).wrap(Anthropic(), session=chat.id).
 
+Told the moment learning ends: client.webhooks.create(url), and verify_webhook(body, signature, secret) where it lands.
+
 Claude's memory tool, stored in Geniffy, is in geniffy.claude (pip install "geniffy[claude]"). Memory for Pipecat
 voice agents is in geniffy.pipecat (pip install "geniffy[pipecat]", Python 3.11 or later).
 """
 from ._client import DEFAULT_BASE_URL, REGIONS, AsyncGeniffy, AsyncSession, Geniffy, Session, __version__
 from ._errors import (APIConnectionError, AuthenticationError, BadRequestError, GeniffyError, InternalServerError,
-                      NotFoundError, RateLimitError, UnreadableError, UsageLimitError)
+                      NotFoundError, RateLimitError, UnreadableError, UsageLimitError, WebhookSignatureError)
 from ._types import (Answer, File, FileInfo, FilePage, Key, Memory, MemoryDetail, MemoryPage, Source, SourcePage,
-                     SourceRef)
+                     SourceRef, Webhook, WebhookDelivery, WebhookEvent)
+from ._webhooks import verify_webhook
 
 __all__ = ["Geniffy", "AsyncGeniffy", "Session", "AsyncSession", "DEFAULT_BASE_URL", "REGIONS", "__version__",
            "Answer", "File", "FileInfo", "FilePage", "Key", "Memory", "MemoryDetail", "MemoryPage", "Source",
-           "SourcePage", "SourceRef",
+           "SourcePage", "SourceRef", "Webhook", "WebhookDelivery", "WebhookEvent", "verify_webhook",
            "GeniffyError", "APIConnectionError", "AuthenticationError", "BadRequestError", "UnreadableError",
-           "NotFoundError", "RateLimitError", "UsageLimitError", "InternalServerError"]
+           "NotFoundError", "RateLimitError", "UsageLimitError", "InternalServerError", "WebhookSignatureError"]

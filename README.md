@@ -233,6 +233,32 @@ mem.sources.delete_labelled({"channel": "email"}, keep=seen)   # the end of a fu
 To keep a whole data source in step, such as a user's Gmail, Drive or Notion, see
 [Sync a data source](https://docs.geniffy.com/add-memories/sync-a-data-source).
 
+## Told when learning ends
+
+`sources.wait(id)` waits for one source. To hear about every one without waiting, give Geniffy an address of yours:
+
+```python
+hook = client.webhooks.create("https://example.com/geniffy")   # source.learned and source.failed
+hook.secret                                                    # shown this once: keep it like a key
+```
+
+Each delivery is a POST of JSON, signed with that secret. Check it first, with the body exactly as it arrived:
+
+```python
+from geniffy import verify_webhook
+
+@app.post("/geniffy")
+async def geniffy(request: Request):
+    event = verify_webhook(await request.body(), request.headers.get("Geniffy-Signature"), SECRET)
+    if event.type == "source.learned":
+        refresh(event.space, event.source)     # the source as sources.get() returned it then
+    return Response(status_code=204)
+```
+
+A signature that doesn't match, or one more than 5 minutes old, raises `WebhookSignatureError`: answer 400. An
+address that doesn't answer 2xx is tried 5 more times, over about 9 hours. `webhooks.deliveries(hook.id)` says how each
+went, and `webhooks.test(hook.id)` sends a ping. Webhooks are your account's, so a key limited to one user can't make them.
+
 ## Read and correct
 
 ```python

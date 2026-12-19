@@ -123,6 +123,80 @@ class Key:
 
 
 @dataclass
+class Webhook:
+    """An address of yours that Geniffy tells the moment a source is learned or fails."""
+    id: int
+    url: str
+    events: List[str]                     # source.learned, source.failed
+    description: str = ""
+    secret: Optional[str] = None          # what each delivery is signed with: only when it is made, never again
+    created_at: Optional[str] = None
+    delivered_at: Optional[str] = None    # when a delivery last arrived
+    failing_since: Optional[str] = None   # when deliveries began failing; None while they arrive
+    last_error: Optional[str] = None      # what went wrong last, while they fail
+    disabled_at: Optional[str] = None     # when Geniffy stopped calling it, after failing for 3 days: make a new one
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_json(cls, d: Dict[str, Any]) -> "Webhook":
+        return cls(id=int(d["id"]), url=str(d.get("url") or ""), events=list(d.get("events") or []),
+                   description=str(d.get("description") or ""), secret=d.get("secret"), created_at=d.get("created_at"),
+                   delivered_at=d.get("delivered_at"), failing_since=d.get("failing_since"),
+                   last_error=d.get("last_error"), disabled_at=d.get("disabled_at"), raw=d)
+
+
+@dataclass
+class WebhookDelivery:
+    """One event sent to a webhook, and how it went."""
+    id: str                               # the event's id: the same on every try (its Geniffy-Delivery header)
+    event: str                            # source.learned, source.failed or ping
+    attempts: int
+    source_id: Optional[str] = None
+    space: Optional[str] = None
+    created_at: Optional[str] = None
+    status: Optional[int] = None          # what the address answered last
+    error: Optional[str] = None
+    ms: Optional[int] = None
+    delivered_at: Optional[str] = None
+    gave_up_at: Optional[str] = None      # after 6 tries over about 9 hours
+    next_at: Optional[str] = None         # when it is tried next, while it still is
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_json(cls, d: Dict[str, Any]) -> "WebhookDelivery":
+        return cls(id=str(d["id"]), event=str(d.get("event") or ""), attempts=int(d.get("attempts") or 0),
+                   source_id=d.get("source_id"), space=d.get("space"), created_at=d.get("created_at"),
+                   status=d.get("status"), error=d.get("error"), ms=d.get("ms"), delivered_at=d.get("delivered_at"),
+                   gave_up_at=d.get("gave_up_at"), next_at=d.get("next_at"), raw=d)
+
+
+@dataclass
+class WebhookEvent:
+    """What a delivery carries, once geniffy.webhooks.verify has checked it came from Geniffy."""
+    id: str                               # the same on every try: drop one you already had
+    type: str                             # source.learned, source.failed or ping
+    created_at: str
+    data: Dict[str, Any] = field(default_factory=dict)
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @property
+    def source(self) -> Optional[Source]:
+        """The source as sources.get() would have returned it when learning ended; None for a ping."""
+        s = self.data.get("source")
+        return Source.from_json(s) if isinstance(s, dict) else None
+
+    @property
+    def space(self) -> Optional[str]:
+        """Which of your users it is about; None for your own memory."""
+        return self.data.get("space")
+
+    @classmethod
+    def from_json(cls, d: Dict[str, Any]) -> "WebhookEvent":
+        return cls(id=str(d.get("id") or ""), type=str(d.get("type") or ""), created_at=str(d.get("created_at") or ""),
+                   data=dict(d.get("data") or {}), raw=d)
+
+
+@dataclass
 class SourcePage:
     sources: List[Source]
     total: int

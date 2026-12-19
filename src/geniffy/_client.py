@@ -28,9 +28,9 @@ import httpx
 from ._errors import (APIConnectionError, AuthenticationError, BadRequestError, GeniffyError, NotFoundError,
                       from_response)
 from ._types import (Answer, File, FileInfo, FilePage, Key, Kind, Memory, MemoryDetail, MemoryPage, Source,
-                     SourcePage)
+                     SourcePage, Webhook, WebhookDelivery)
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 DEFAULT_BASE_URL = "https://api.geniffy.com"
 # Each region's address, by name. An account's memory is stored in the region it was made in, and its key works only
 # there, so a client calls that region; "in" is the default.
@@ -447,6 +447,7 @@ class Geniffy:
         self.keys = Keys(self)
         self.sections = Sections(self)
         self.skills = Skills(self)
+        self.webhooks = Webhooks(self)
 
     def space(self, space: Union[str, int]) -> "Geniffy":
         """The same client, pointed at one of YOUR users. It shares this client's connection pool,
@@ -1074,6 +1075,75 @@ class Sources:
 _TEXT_PAGE = 100_000      # the most characters one call returns
 
 
+def _webhook_body(url: str, events: Union[str, Iterable[str], None], description: Optional[str]) -> Dict[str, Any]:
+    body: Dict[str, Any] = {"url": url}
+    if events is not None:
+        body["events"] = [events] if isinstance(events, str) else list(events)
+    if description:
+        body["description"] = description
+    return body
+
+
+class Webhooks:
+    """Addresses of yours that Geniffy tells the moment a source is learned or fails, so nothing has to wait on
+    sources.wait(). They are your account's and tell about every space in it, so a key limited to one user can't make
+    or see them, and in a team only an Admin can.
+
+        hook = client.webhooks.create("https://example.com/geniffy")
+        keep(hook.secret)                      # shown this once: every delivery is signed with it
+
+    and where it arrives, before anything else: event = verify_webhook(body, signature_header, secret)."""
+
+    def __init__(self, client: Geniffy):
+        self._c = client
+
+    def create(self, url: str, *, events: Union[str, Iterable[str], None] = None,
+               description: Optional[str] = None) -> Webhook:
+        """A new webhook: an https address on a public host. events: "source.learned", "source.failed", or both, the
+        default. `.secret` is shown this once. An account has at most 5."""
+        return Webhook.from_json(self._c._request("POST", "/v1/webhooks", json=_webhook_body(url, events, description)))
+
+    def list(self) -> List[Webhook]:
+        """Your webhooks, with how their deliveries go: delivered_at, failing_since, last_error, disabled_at."""
+        return [Webhook.from_json(w) for w in self._c._request("GET", "/v1/webhooks").get("webhooks") or []]
+
+    def delete(self, webhook_id: int) -> None:
+        """Nothing more is sent to it, what was still waiting included."""
+        self._c._request("DELETE", f"/v1/webhooks/{int(webhook_id)}")
+
+    def test(self, webhook_id: int) -> Dict[str, Any]:
+        """A ping, signed like every delivery and sent now: {"id", "delivered", "status", "error", "ms"}."""
+        return self._c._request("POST", f"/v1/webhooks/{int(webhook_id)}/test")
+
+    def deliveries(self, webhook_id: int, *, limit: int = 20) -> List[WebhookDelivery]:
+        """Its latest deliveries, newest first, kept 30 days: each try, what the address answered, and when."""
+        out = self._c._request("GET", f"/v1/webhooks/{int(webhook_id)}/deliveries", params={"limit": int(limit)})
+        return [WebhookDelivery.from_json(d) for d in out.get("deliveries") or []]
+
+
+class AsyncWebhooks:
+    def __init__(self, client: AsyncGeniffy):
+        self._c = client
+
+    async def create(self, url: str, *, events: Union[str, Iterable[str], None] = None,
+                     description: Optional[str] = None) -> Webhook:
+        return Webhook.from_json(await self._c._request("POST", "/v1/webhooks",
+                                                        json=_webhook_body(url, events, description)))
+
+    async def list(self) -> List[Webhook]:
+        return [Webhook.from_json(w) for w in (await self._c._request("GET", "/v1/webhooks")).get("webhooks") or []]
+
+    async def delete(self, webhook_id: int) -> None:
+        await self._c._request("DELETE", f"/v1/webhooks/{int(webhook_id)}")
+
+    async def test(self, webhook_id: int) -> Dict[str, Any]:
+        return await self._c._request("POST", f"/v1/webhooks/{int(webhook_id)}/test")
+
+    async def deliveries(self, webhook_id: int, *, limit: int = 20) -> List[WebhookDelivery]:
+        out = await self._c._request("GET", f"/v1/webhooks/{int(webhook_id)}/deliveries", params={"limit": int(limit)})
+        return [WebhookDelivery.from_json(d) for d in out.get("deliveries") or []]
+
+
 def _file_body(path: str, text: str, labels: Optional[Labels]) -> Dict[str, Any]:
     body: Dict[str, Any] = {"path": path, "text": text}
     if labels is not None:
@@ -1151,6 +1221,7 @@ class AsyncGeniffy:
         self.keys = AsyncKeys(self)
         self.sections = AsyncSections(self)
         self.skills = AsyncSkills(self)
+        self.webhooks = AsyncWebhooks(self)
 
     def space(self, space: Union[str, int]) -> "AsyncGeniffy":
         """The same client, pointed at one of YOUR users. Shares this client's connection pool. A blank
